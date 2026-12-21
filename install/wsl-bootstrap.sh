@@ -235,14 +235,14 @@ elif [[ $old_marketplace != none ]]; then
   "$claude" plugin disable stoda@stoda-harness --scope user >/dev/null 2>&1 || plugin_put_back "turning off the old stoda@stoda-harness"
   "$claude" plugin marketplace remove stoda-harness >/dev/null 2>&1 || plugin_put_back "removing the old marketplace stoda-harness"
 fi
-if [[ $old_marketplace != none ]]; then
-  say "$plugin_label: removed the old marketplace stoda-harness and the plugin it installed: ${old_plugins:-none}."
-  plugin_changed=yes
-fi
+# Said in the order it happened: stoda@stoda first, then the old marketplace that went after it.
+[[ $old_marketplace == none ]] || plugin_changed=yes
 if [[ $plugin_changed == yes ]]; then
   say "$plugin_label: stoda@stoda installed, with auto-update on."
 else
   say "$plugin_label: stoda@stoda was already installed, with auto-update on. Nothing changed."
 fi
+[[ $old_marketplace == none ]] ||
+  say "$plugin_label: removed the old marketplace stoda-harness and the plugin it installed: ${old_plugins:-none}."
 # --- end of plugin step ---
 say "Next: open a new Ubuntu window from the Start menu, start Claude with the command claude and sign in; if Claude is already running in Ubuntu, quit it and start it again. Type /stoda:setup and follow it. Then type /mcp, choose stoda and sign in. Use Claude in Ubuntu for every /stoda: command: the Claude app on Windows doesn't load plugins in its WSL sessions."
