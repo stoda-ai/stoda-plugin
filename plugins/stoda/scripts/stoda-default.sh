@@ -1,8 +1,7 @@
 # shellcheck shell=bash
 # The Stoda-wide default (ADR-035 Decision 12), read from config/stoda.md.
 #
-# There are no client profiles (ADR-035 Story 5): every folder reads this default, a template app and an
-# old-template app alike.
+# There are no client profiles (ADR-035 Story 5): every folder reads this default, every app alike.
 #
 # The runtime is chosen by the OS: Docker Desktop under WSL, none named on other Linux; on a Mac, whichever of OrbStack and Docker Desktop is
 # installed, the running one when both are, and config/stoda.md's mac_runtime when neither is (or neither runs).

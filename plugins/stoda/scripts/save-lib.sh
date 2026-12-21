@@ -1,5 +1,5 @@
-# Sourced by save-preflight.sh, save-commit.sh, prototype-lib.sh, app-compose.sh, app-name-sync.sh,
-# env-inventory.sh, deploy-check.sh, deploy-target.sh, ship-inventory.sh, doctor-state.sh, app-name.sh, new-app.sh;
+# Sourced by save-preflight.sh, save-commit.sh, prototype-lib.sh, app-run.sh, deploy-check.sh,
+# deploy-target.sh, doctor-state.sh, app-name.sh, new-app.sh;
 # expects LC_ALL=C.
 # shellcheck shell=bash
 
@@ -117,15 +117,14 @@ joined() {
   awk -v sep="$1" 'NR > 1 { printf "%s", sep } { printf "%s", $0 } END { print "" }' <<< "$2"
 }
 
-# Is $1 one part of an <owner>/<repo> slug as repo_slug gives it (lowercased)? The one rule deploy-check row 8, row 11,
-# doctor and app-name-sync.sh share for reading origin.
+# Is $1 one part of an <owner>/<repo> slug as repo_slug gives it (lowercased)? The rule doctor reads origin by.
 slug_part_ok() { [[ "$1" =~ ^[a-z0-9._-]+$ ]]; }
 
 # Is $1 an <owner>/<repo> slug whose two parts pass slug_part_ok?
 slug_ok() { [[ "$1" == */* ]] && slug_part_ok "${1%%/*}" && slug_part_ok "${1#*/}"; }
 
 # Is repo name $1 an app repo's name? There is no repo prefix since the client profiles went (ADR-035 Story 5): any
-# repo name row 8 accepts is the app's own. The shared template is refused by its owner/name where that matters.
+# plain repo name is the app's own. The shared template is refused by its owner/name where that matters.
 app_repo() {
   slug_part_ok "$1"
 }
@@ -138,8 +137,8 @@ app_name_rule() {
   echo "An app name uses only lowercase letters, digits and hyphens (not at the start or end), 3 to 40 characters, like my-crm, pet-finder or invoice-tracker."
 }
 
-# Prints stdin with secrets replaced by ***. The one masker: template-compose.sh logs, template-lib.sh's tl_redact,
-# app-compose.sh and deploy-check.sh all use it. What it masks:
+# Prints stdin with secrets replaced by ***. The one masker: app-run.sh (logs and boot failures) and deploy-check.sh
+# use it. What it masks:
 #   - each complete value of 8+ characters, punctuation or not, from every .env and .env.* (not .env.example) here;
 #   - the password of a URL-shaped value (scheme://user:password@…), whatever its length, wherever it appears as
 #     :password@;
@@ -154,8 +153,8 @@ app_name_rule() {
 mask_env() {
   local file files=() dotenv shapes
   for file in .env .env.*; do
-    # A template app's container could link one to a file outside the app.
-    if [[ -n "${stoda_template_root-}" && -L "$file" ]]; then continue; fi
+    # The app's container could link one to a file outside the app.
+    if [[ -L "$file" ]]; then continue; fi
     if [[ "$file" != .env.example && -f "$file" && -r "$file" ]]; then files+=("$file"); fi
   done
   (( ${#files[@]} > 0 )) || files=(/dev/null)

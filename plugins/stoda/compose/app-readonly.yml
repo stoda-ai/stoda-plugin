@@ -1,0 +1,13 @@
+# The read-only folders, as an overlay app-run.sh adds unless STODA_HARDEN=0. Code in the container (a package's
+# install script, say) cannot write a Git hook or setting (.git), a Claude Code hook or setting (.claude) or the
+# plugin's own state (.stoda), each of which would later run or be read on the builder's computer with the builder's
+# access. Measured: without these mounts a planted Git hook, core.fsmonitor and .claude/settings.local.json all ran on
+# the host; with them none could be written, including through .GIT or .CLAUDE paths. Read-only file mounts (CLAUDE.md,
+# .mcp.json) are not used: on a Mac's case-insensitive disk, writing claude.md from the container changes the host's
+# file anyway. app-check.sh names such files instead. app-run.sh makes each folder exist first.
+services:
+  dev:
+    volumes:
+      - { type: bind, source: "${STODA_APP_DIR:?}/.git", target: /app/.git, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: "${STODA_APP_DIR:?}/.claude", target: /app/.claude, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: "${STODA_APP_DIR:?}/.stoda", target: /app/.stoda, read_only: true, bind: { create_host_path: false } }

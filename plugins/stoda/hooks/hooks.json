@@ -1,5 +1,5 @@
 {
-  "description": "Keeps Claude out of the app's .env files",
+  "description": "Keeps Claude out of the app's .env files, keeps the app's code and its own Docker files from running on this computer outside Stoda's container, tells a session in a Stoda app how to run it, and lets /stoda:ship's background deploy watch make its two calls without a prompt",
   "hooks": {
     "PreToolUse": [
       {
@@ -10,6 +10,37 @@
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/env-guard.sh\"",
             "timeout": 10,
             "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/run-guard.sh\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__plugin_stoda_stoda__commit_status|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/allow-watch.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/session-context.sh\"",
+            "timeout": 10
           }
         ]
       }

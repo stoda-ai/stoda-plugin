@@ -1,92 +1,42 @@
 ---
 name: status
-description: Check whether your vibe-coded app (the app in this folder) is running and answering, on which port, and whether your work is saved to GitHub; in an app made from the Stoda template, also what Stoda records for the newest push to the default branch
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh runtime), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh template_repo), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh admin_contact), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-probe.sh --template), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wait-docker.sh 0), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-state.sh port app), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-compose.sh ps), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wait-health.sh *), Bash(git status -sb), Bash(git remote get-url origin), Read, Bash(${CLAUDE_PLUGIN_ROOT}/scripts/template-compose.sh is-running), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/template-compose.sh port), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/deploy-target.sh), mcp__plugin_stoda_stoda__repositories_list, mcp__plugin_stoda_stoda__commit_status, mcp__stoda__repositories_list, mcp__stoda__commit_status
+description: Check whether your app (the app in this folder) is running and answering, on which port, whether your work is saved to GitHub, and what Stoda records for the newest push to the default branch
+allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh runtime), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh admin_contact), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-probe.sh), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wait-docker.sh 0), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh is-running), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh port), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh wait 0), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/git-status.sh), Bash(git remote get-url origin), Read, Bash(${CLAUDE_PLUGIN_ROOT}/scripts/deploy-target.sh), mcp__plugin_stoda_stoda__repositories_list, mcp__plugin_stoda_stoda__commit_status, mcp__stoda__repositories_list, mcp__stoda__commit_status
 ---
 ## Runtime
 - Runtime: !`${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh runtime`
-- Template: !`${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh template_repo`
 - Admin: !`${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh admin_contact`
 
 `<runtime>` is the Runtime line's: `orbstack` is OrbStack and `docker-desktop` is Docker Desktop.
 Substitute that name for `<runtime>` in all messages.
 
 ## Current State
-- App: !`${CLAUDE_PLUGIN_ROOT}/scripts/app-probe.sh --template`
+- App: !`${CLAUDE_PLUGIN_ROOT}/scripts/app-probe.sh`
 
-If the App line starts with neither `app ` nor `template`, reply with only the lines after it, word for word, and stop without running anything.
-If the App line is `template`, the app was made from the Stoda template: follow only the Template app section at the end of this file, instead of the Workflow and everything after it.
+If the App line is `no-app no-package-json` or `no-app bad-package-json` and the Runtime line under Current State is `running`, the app may still be running: say in one line that its package.json is missing or can't be read, so it won't start again until that's fixed, then go on, relaying any script's `no-app` lines word for word and stopping there. Otherwise, if the App line is not `app`, reply with only the lines after it, word for word, and stop without running anything.
 
 - Runtime: !`${CLAUDE_PLUGIN_ROOT}/scripts/wait-docker.sh 0`
-- App port: !`${CLAUDE_PLUGIN_ROOT}/scripts/app-state.sh port app`
-
-## Environment
-Say the runtime's name in reports, including errors. On WSL,
-settings are edited in the Linux checkout with a local editor, never pasted into chat.
 
 ## Workflow
 
-Read-only. Run every check, in this order, even after one fails; the first failing check picks the
-`Next:` line. `template_repo` is the Template line and `admin_contact` the Admin line.
+The app runs in Stoda's container on this computer, and answers the way Stoda checks a deployed app: `/` answers,
+with no one signed in, for every app. Read-only. Run every check, in this order, even after one fails; the first
+failing check picks the `Next:` line.
 
 | # | Check | How | Fails when | Next |
 |---|---|---|---|---|
 | 1 | <runtime> | the Runtime line | it isn't `running` | `/stoda:start` (it opens <runtime>) |
-| 2 | Containers | `${CLAUDE_PLUGIN_ROOT}/scripts/app-compose.sh ps` (skip when check 1 failed) | `dev` or `db` isn't running | `/stoda:start` |
-| 3 | Answering | `${CLAUDE_PLUGIN_ROOT}/scripts/wait-health.sh http://localhost:<app port>/api/health 0` | it doesn't print `ok` | `/stoda:logs` |
+| 2 | Running | `${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh is-running` (skip when check 1 failed) | it doesn't print `running` | `/stoda:start` |
+| 3 | Answering | `${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh port` (call the number `p`), then `${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh wait 0` (skip both when check 2 failed) | `port` prints nothing, or `wait` doesn't print a first line starting `healthy` | `/stoda:logs` |
 | 4 | GitHub link | `git remote get-url origin` | it fails: no GitHub repo is linked | `/stoda:doctor` |
-| 5 | Your own repo | the URL from check 4 | it is `template_repo` | this folder is the shared template, not your app; make your own copy with /stoda:new-app, and ask `admin_contact` if you need to bring work across |
-| 6 | Saved to GitHub | `git status -sb` | any line after the first ("changes not saved yet"); `[ahead N]` on the first ("saved but not on GitHub yet"); `No commits yet`, or no `...` on the first line ("not on GitHub yet") | `/stoda:save` |
+| 5 | Saved to GitHub | `${CLAUDE_PLUGIN_ROOT}/scripts/git-status.sh` (it prints `git status -sb`, read so that no program from Git's settings runs) | `error git-settings-in-app` ("couldn't check: a Git settings file is inside your app's folder", `Next: /stoda:doctor`); any line after the first ("changes not saved yet"); `[ahead N]` on the first ("saved but not on GitHub yet"); `No commits yet`, or no `...` on the first line ("not on GitHub yet") | `/stoda:ship` |
+| 6 | On Stoda | `${CLAUDE_PLUGIN_ROOT}/scripts/deploy-target.sh` (skip when check 4 failed, or when the App line starts `no-app`), then **Looking up a push** for its `head` and `repo`, once, with no waiting | see **On Stoda** below | see **On Stoda** below |
 
-Show the app port in the Answering row: `✓ http://localhost:<app port>` only when check 3 passed. For
-check 3, `connection refused` right after a start usually means it's still installing; say so.
-
-## Always
-- If an `app-compose.sh` command prints `env-unreadable` or `error docker-unavailable`, stop there and reply with only the lines after it, word for word.
-- Run each command as its own Bash call, exactly as written here; never chain commands with `;`, `&&` or `|` (each part needs its own permission). Read files with Read, not `cat` or `grep`.
-- Plain English; name the runtime as the Runtime line gives it.
-
-## Never
-- Never start, stop or change anything; never run `docker` or `curl` yourself.
-- Never read or print `.env`.
-
-## Report
-
-```markdown
-| Check | Result |
-|---|---|
-| <runtime> | ✓ running |
-| App and database | ✓ running |
-| Answering | ✓ http://localhost:<app port> |
-| GitHub link | ✓ <owner/repo> |
-| Your own repo | ✓ |
-| Saved to GitHub | ✗ changes not saved yet |
-Next: /stoda:save
-```
-
-When everything passes: `Next: tell me what to build or change.`
-
-## Template app
-
-`<runtime>` is the Runtime line's: `orbstack` is OrbStack and `docker-desktop` is Docker Desktop; say that name in all messages.
-
-Only when the App line is `template`: the app runs in the plugin's own container on this computer, and answers on `/`;
-there is no `/api/health` and no separate database container to check. Read-only. Run every check, in this order, even
-after one fails; the first failing check picks the `Next:` line.
-
-| # | Check | How | Fails when | Next |
-|---|---|---|---|---|
-| 1 | <runtime> | the Runtime line | it isn't `running` | `/stoda:start` (it opens <runtime>) |
-| 2 | Running | `${CLAUDE_PLUGIN_ROOT}/scripts/template-compose.sh is-running` (skip when check 1 failed) | it doesn't print `running` | `/stoda:start` |
-| 3 | Answering | `${CLAUDE_PLUGIN_ROOT}/scripts/template-compose.sh port` (call the number `p`), then `${CLAUDE_PLUGIN_ROOT}/scripts/wait-health.sh http://localhost:<p>/ 0` (skip both when check 2 failed) | `port` prints nothing, or `wait-health.sh` doesn't print `ok` | `/stoda:logs` |
-| 4 | GitHub link | `git remote get-url origin` | it fails: no GitHub repo is linked | `/stoda:doctor` |
-| 5 | Saved to GitHub | `git status -sb` | any line after the first ("changes not saved yet"); `[ahead N]` on the first ("saved but not on GitHub yet"); `No commits yet`, or no `...` on the first line ("not on GitHub yet") | `/stoda:save` |
-| 6 | On Stoda | `${CLAUDE_PLUGIN_ROOT}/scripts/deploy-target.sh` (skip when check 4 failed), then **Looking up a push** for its `head` and `repo`, once, with no waiting | see **On Stoda** below | see **On Stoda** below |
-
-A first line starting `refused`, `not-template`, `no-app`, `nested-repo` or `error` from `template-compose.sh`: reply
-with only the lines after it, word for word, and stop. Show the port in the Answering row, `✓ http://localhost:<p>`,
-only when check 3 passed. For check 3, `connection refused` right after a start usually means it's still installing its
-packages; say so.
+A first line starting `no-app` or `error` from `app-run.sh`: reply with only the lines after it, word for word, and
+stop. When the App line starts `no-app` (a running app whose package.json broke), check 6 looks nothing up: its row is
+`– not checked: package.json is missing or can't be read, so Stoda can't build this version`, and it doesn't fail. Show the port in the Answering row, `✓ http://localhost:<p>`, only when check 3 passed. For check 3, `timeout`
+right after a start usually means it's still installing its packages; say so. `unhealthy … <path> <code>` means the app
+answers but `<path>` answers `<code>`: say so.
 
 Run each command as its own Bash call, exactly as written. Never start, stop or change anything; never run `docker`,
 `curl`, `npm` or `node` yourself; never read or print `.env`.
@@ -100,7 +50,7 @@ Run each command as its own Bash call, exactly as written. Never start, stop or 
 | GitHub link | ✓ <owner/repo> |
 | Saved to GitHub | ✗ changes not saved yet |
 | On Stoda | ✓ Stoda records this version as live at https://my-app.example.com/ |
-Next: /stoda:save
+Next: /stoda:ship
 ```
 
 When everything passes: `Next: tell me what to build or change.`
@@ -109,7 +59,8 @@ When everything passes: `Next: tell me what to build or change.`
 
 Check 6 asks Stoda about the newest push to the default branch on GitHub (`head`), whichever branch this folder is on:
 that is the push Stoda deploys. It looks once and never waits; `/stoda:ship` is the one that waits. Keep
-`deploy-target.sh`'s `branch` and `default`. When it prints `error …` instead, there is no lookup: the row is
+`deploy-target.sh`'s `branch`, `default` and any `workflow` lines (the repository's own GitHub workflows that run on a
+push to `default`). When it prints `error …` instead, there is no lookup: the row is
 `✗ couldn't ask GitHub for the newest push`, which fails with `Next: /stoda:doctor` (not the Stoda sign-in: GitHub or
 this folder is the problem). Otherwise the row, by the answer and the `state`, and its `Next:` when it is the first
 failing check:
@@ -122,7 +73,7 @@ failing check:
 | `failed` | `✗ failed at the <failed_stage> stage`; when `branch` isn't `default`, `✗ the newest push to <default> failed at the <failed_stage> stage` | yes | `branch` is `default`: `/stoda:ship, to see why and fix it`. Otherwise: `the failure is on <default>, not on <branch>: switch to <default>, then /stoda:ship to see why` |
 | `succeeded_not_live` | `✗ built, but a different version (or none) is live` | yes | `ask <Admin> which version should be live` |
 | `succeeded` | `✗ built, but Stoda can't tell which version is live` | yes | `ask <Admin> to check which version is live` |
-| *not known to Stoda* | `✗ <repo> isn't connected to Stoda` | yes | `ask <Admin> to connect <repo> to Stoda` |
+| *not known to Stoda* | `– Stoda doesn't list <repo> yet; <each workflow file name> deploys it` when `deploy-target.sh` printed `workflow` lines, else `– Stoda doesn't list <repo> yet, and nothing else deploys it yet` | no | `ask <Admin> to connect <repo> to Stoda` when nothing else fails |
 | *can't check* | `✗ can't check: sign in through /mcp` | yes | `type /mcp, choose stoda and sign in, then /stoda:status` |
 
 Check 4 failed: the row is `– no GitHub repo to check`, which picks no `Next:` of its own. When no check fails but the

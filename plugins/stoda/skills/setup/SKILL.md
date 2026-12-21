@@ -2,10 +2,9 @@
 name: setup
 description: Get this computer ready for Stoda apps, when you type /stoda:setup. Checks Git, the GitHub CLI, jq and curl and the container runtime (OrbStack or Docker Desktop on a Mac, Docker Desktop on Windows), signs you in to GitHub and sets the name and email on your saves, telling you exactly what to do. Anything already done is checked, not redone
 disable-model-invocation: true
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-probe.sh --template), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/onboard-state.sh), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh runtime), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/onboard-step.sh tools), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/onboard-step.sh runtime), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/onboard-step.sh login), AskUserQuestion, Bash(${CLAUDE_PLUGIN_ROOT}/scripts/setup-step.sh login-wait), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/setup-step.sh login-stop), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/git-identity.sh suggest), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/git-identity.sh set *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh admin_contact), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh support_channel)
+allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-probe.sh), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/onboard-state.sh), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh runtime), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/onboard-step.sh tools), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/onboard-step.sh runtime), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/onboard-step.sh login), AskUserQuestion, Bash(${CLAUDE_PLUGIN_ROOT}/scripts/setup-step.sh login-wait), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/setup-step.sh login-stop), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/git-identity.sh suggest), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/git-identity.sh set *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh admin_contact), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh support_channel)
 ---
-Setup has one path, the Stoda-wide default's (ADR-035 Decisions 12 and 13): the same in an app made from the Stoda
-template, in an older app and outside any app. No client profile is chosen or read.
+Setup has one path, the Stoda-wide default's (ADR-035 Decisions 12 and 13): the same in every app and outside any app. No client profile is chosen or read.
 
 ## Current State
 - Admin: !`${CLAUDE_PLUGIN_ROOT}/scripts/config-value.sh admin_contact`
@@ -52,13 +51,13 @@ Desktop, in every message.
    email only if it has just letters, digits, `.`, `_`, `+`, `-` and one `@`. Then run
    `${CLAUDE_PLUGIN_ROOT}/scripts/git-identity.sh set '<name>' '<email>'`. `ok` or `ok unchanged`: done.
    `error bad-name` or `error bad-email`: ask that question once more.
-6. There is no repository access stage: an app needs no client template.
+6. There is no repository access stage: no app needs access to a shared repository.
 7. Re-run `onboard-state.sh` after each action. Stop after three failed attempts or any required human action. For
    help, name <Admin> in <Channel>.
 8. Report from the latest `onboard-state.sh` output only: one row per emitted stage (Platform, Git, GitHub CLI, jq,
    curl, the runtime by its name, GitHub sign-in and Git identity), complete only for `ok`, with the reason for
-   `todo` or `blocked`. When every stage is `ok`, run `${CLAUDE_PLUGIN_ROOT}/scripts/app-probe.sh --template`: a
-   first line `template` or `app ` ends with `Next: /stoda:start`; anything else ends with
+   `todo` or `blocked`. When every stage is `ok`, run `${CLAUDE_PLUGIN_ROOT}/scripts/app-probe.sh`: a
+   first line `app` ends with `Next: /stoda:start`; anything else ends with
    `Next: open your app's folder in Claude Code, then /stoda:start`. Otherwise give exactly one next action, for the
    first incomplete stage. Stop here.
 

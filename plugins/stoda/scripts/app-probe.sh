@@ -1,90 +1,70 @@
 #!/usr/bin/env bash
-# Is the current directory a Stoda app, and of which kind (ADR-035 Decision 1, in app-root.sh)? Prints a verdict line;
-# every verdict but `app` and `template` is followed by the lines the skill relays to the user word for word, ending in
-# a `Next:` line:
-#   app <template_version>     an old-template app: app.json with "stack": "nextjs-prisma"; a missing or unreadable
-#                              version is 0
-#   template                   a template app, only with --template: the skill has opted in to template apps
-#   not-for-template           a template app, without --template: the skill hasn't, so it says so and starts nothing
-#   nested-repo                a template app with another git repository below its root; nothing acts until it's gone
-#   no-app                     anything else
-#   outdated <have> <need>     only for an old-template app, when min_version is given and its version is below it
-#   error <reason>             the probe itself could not run
-# --template changes no answer for an old-template app. The probe writes nothing.
+# Is the current folder a Stoda app? An app is whatever Aegis can build and deploy: the top folder of a Git repository
+# with a regular, parseable package.json and an `origin` remote on github.com. Nothing else is read: not how the app
+# was made, which framework it uses or any template version. Prints one verdict line:
+#   app                       the folder is an app
+#   no-app <reason>           no-repository | no-package-json | bad-package-json | no-github-remote
+#   error <what>              the probe itself could not run: jq or git
+# Every verdict but `app` is followed by the lines the skill relays to the user word for word, ending in a `Next:`
+# line. The probe writes nothing and takes no arguments.
 # Always exits 0: it runs inside a skill's `!` injection, where a non-zero exit breaks the skill.
-# Usage: app-probe.sh [--template] [min_version]
+# Usage: app-probe.sh
 set -euo pipefail
 # shellcheck source=app-root.sh source-path=SCRIPTDIR
 source "${BASH_SOURCE[0]%/*}/app-root.sh"
 
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# The probe resolves no client profile (ADR-035 Decision 13): it never answers `error customer-profile`.
-template_ok=
-if [[ "${1:-}" == --template ]]; then
-  template_ok=yes
-  shift
-fi
-need=${1:-}
-whole='^(0|[1-9][0-9]{0,8})$'
 
-config_value() {
-  "$scripts/config-value.sh" "$1"
-}
-
-if [[ -n "$need" && ! "$need" =~ $whole ]]; then
-  echo "error min_version '$need' is not a whole number"
-  echo "Stoda hit a bug in this command. Please tell $(config_value admin_contact) in $(config_value support_channel)."
-  echo "Next: /stoda:doctor"
+if ! command -v jq >/dev/null; then
+  echo "error jq"
+  echo "Stoda needs a small helper tool (jq) that isn't on this computer yet. Run /stoda:setup to install it."
+  echo "Next: /stoda:setup"
   exit 0
 fi
-if ! command -v jq >/dev/null; then
-  echo "error jq not found"
-  echo "Stoda needs a small helper tool (jq) that isn't on this Mac yet. Run /stoda:setup to install it."
+if ! stoda_git_ok; then
+  echo "error git"
+  echo "Stoda needs Git, which isn't ready on this computer yet. Run /stoda:setup to install it."
   echo "Next: /stoda:setup"
   exit 0
 fi
 
-if [[ -n "$stoda_nested_repo" ]]; then
-  echo "nested-repo"
-  echo "Your app's folder has a separate Git repository inside it, in $stoda_nested_repo. Remove $stoda_nested_repo/.git, then run this command again."
-  echo "Next: /stoda:doctor"
-  exit 0
-fi
-if [[ -n "$stoda_template_root" ]]; then
-  if [[ -n "$template_ok" ]]; then
-    echo "template"
-  else
-    echo "not-for-template"
-    echo "This command doesn't work yet for apps made from the Stoda template. You can still ask Claude for what you need in your own words."
-    echo "Next: /stoda:doctor"
-  fi
-  exit 0
-fi
-
-have=
-if [[ -f app.json ]]; then
-  # Normalised in jq: jq 1.7+ prints 2.0 as written, which the whole-number check below would read as 0.
-  have=$(jq -rs 'if length == 1 then .[0] else empty end | select(.stack == "nextjs-prisma")
-    | .template_version // 0 | tonumber? // 0 | if . >= 0 and . == floor then floor else 0 end' app.json 2>/dev/null) || have=
-  [[ -z "$have" || "$have" =~ $whole ]] || have=0
-fi
-
-if [[ -z "$have" ]]; then
-  parent=$(config_value app_folder_parent)
+if [[ -z "$stoda_app_root" ]]; then
+  parent=$("$scripts/config-value.sh" app_folder_parent)
   parent=${parent##*/}
-  # The folder is named for the app (there is no repo prefix: ADR-035 Story 5). Only a Desktop can have an iCloud
-  # Drive twin.
-  folder="your app's folder"
+  # Only a Desktop can have an iCloud Drive twin.
   icloud=
   if [[ "$parent" == Desktop ]]; then icloud=" If you see two Desktops, use the one that is not under iCloud Drive."; fi
-  echo "no-app"
-  echo "You're not in your app's folder. Open it with the folder button in Claude Code: choose $parent," \
-    "then $folder, and run this command again.$icloud No app yet? Run /stoda:new-app."
+  echo "no-app no-repository"
+  echo "You're not in your app's folder. Open it with the folder button in Claude Code: choose ${parent:-the folder that holds your apps}," \
+    "then your app's folder, and run this command again.$icloud No app yet? Run /stoda:new-app."
   echo "Next: /stoda:doctor"
-elif [[ -n "$need" ]] && (( 10#$have < 10#$need )); then
-  echo "outdated $have $need"
-  echo "Your app is older than this command needs, and the plugin no longer updates older apps. Ask $(config_value admin_contact) in $(config_value support_channel) for help."
-  echo "Next: /stoda:doctor"
-else
-  echo "app $have"
+  exit 0
 fi
+
+if [[ ! -f package.json || -L package.json ]]; then
+  echo "no-app no-package-json"
+  echo "This repository has no package.json in its top folder. Stoda builds an app from the package.json in the" \
+    "repository's top folder, so an app in a subfolder, or an app that isn't a Node.js app (a Python app, say), isn't supported."
+  echo "Next: /stoda:doctor"
+  exit 0
+fi
+
+if ! jq -se 'length == 1 and (.[0] | type == "object")' package.json >/dev/null 2>&1; then
+  echo "no-app bad-package-json"
+  echo "Your app's package.json can't be read: it isn't one valid JSON object. Ask me to fix package.json, then run this command again."
+  echo "Next: ask me to fix package.json"
+  exit 0
+fi
+
+# origin's URL as written, and as Git resolves it (an insteadOf rule can map either way).
+github='^(https://|ssh://|git://)?([^/@]+@)?github\.com[:/]'
+written=$(git config --get remote.origin.url 2>/dev/null || true)
+resolved=$(git remote get-url origin 2>/dev/null || true)
+if [[ ! "$written" =~ $github && ! "$resolved" =~ $github ]]; then
+  echo "no-app no-github-remote"
+  echo "This repository isn't linked to GitHub (its origin remote isn't on github.com), so Stoda can't build or deploy it."
+  echo "Next: /stoda:doctor"
+  exit 0
+fi
+
+echo app

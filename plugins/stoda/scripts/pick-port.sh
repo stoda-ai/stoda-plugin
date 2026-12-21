@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Prints the host port the app's web server (app) or database (db) should publish on, as one verdict line:
-#   ours <p>                    the app's own container already publishes p
+# Prints the host port the app should publish on (127.0.0.1 only), as one verdict line:
+#   ours <p>                    the app's own project already publishes p
 #   free <p> [busy <ports>…]    p is the first free port from the recorded or default one; the busy ones were skipped
 #   error <reason>              exit 1
-#   n/a                         db in a template app (ADR-035): its Postgres is never published on this computer
 # OrbStack binds a busy host port without complaint and the other process keeps the traffic, so
 # the check has to happen here, before `compose up`.
 set -euo pipefail
@@ -15,22 +14,15 @@ scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$scripts/port-lib.sh"
 cap=20
 
-case "${1:-} $#" in
-  "app 1") service=dev target=3000 ;;
-  "db 1") service=db target=5432 ;;
-  *) echo "error usage: pick-port.sh <app|db>"; exit 1 ;;
-esac
-if [[ "$1" == db && -n "$stoda_template_root" ]]; then
-  echo "n/a"
-  exit 0
-fi
+# The database is never published on this computer, so only the app has a port.
+[[ "${1:-} $#" == "app 1" ]] || { echo "error usage: pick-port.sh app"; exit 1; }
 start=$("$scripts/app-state.sh" port "$1")
 if (( start < 1024 || start + cap - 1 > 65535 )); then
   echo "error recorded port $start is outside 1024 to $((65535 - cap + 1))"
   exit 1
 fi
 
-published=$(published_port "$service" "$target")
+published=$(published_port)
 if [[ -n "$published" ]]; then
   echo "ours $published"
   exit 0

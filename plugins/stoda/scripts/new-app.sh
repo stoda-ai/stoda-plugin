@@ -5,13 +5,13 @@
 #   clone-created <owner>/<name>
 #     checks GitHub's templateRepository of <owner>/<name> is the Stoda template (config/stoda.md's template_repo),
 #     clones it with `gh repo clone` beside the app folder (<app_folder_parent>/<name>, as app-name.sh prints it),
-#     checks the clone's origin is <owner>/<name> on github.com, sets the git setting stoda.kind to template, adds
+#     checks the clone's origin is <owner>/<name> on github.com, sets the git setting stoda.app to true (the run guard's marker), adds
 #     /.stoda/ to .git/info/exclude, and only then moves it into place. Prints `cloned <folder>` and `repo <slug>`.
 # A refusal or failure prints `error <reason>`, a line to relay and a `Next:` line, and leaves no folder behind.
 # Errors: bad-repo, no-gh, signed-out, offline, not-found, not-from-template, folder-exists, no-app-folder,
 # clone-failed, remote-mismatch.
-# Only git settings are read or written in the clone (config, never status or a hook-running command): the template
-# tests read only .git (ADR-035 Decision 1).
+# Only git settings are read or written in the clone (config, never status or a hook-running command), so no Git
+# filter or hook runs on the downloaded files.
 # STODA_FS_ROOT prefixes the app folder, as in app-name.sh (tests only).
 # Usage: new-app.sh clone-created <owner>/<name>
 set -euo pipefail
@@ -99,7 +99,8 @@ while IFS= read -r url; do
 done < <(git --git-dir="$tmp/app/.git" config --get-all remote.origin.url || echo none
   git --git-dir="$tmp/app/.git" config --get-all remote.origin.pushurl || true)
 
-git --git-dir="$tmp/app/.git" config stoda.kind template
+# The run guard (hooks/run-guard.sh) acts only in a repository marked as a Stoda app.
+git --git-dir="$tmp/app/.git" config stoda.app true
 exclude=$tmp/app/.git/info/exclude
 mkdir -p "${exclude%/*}"
 if ! grep -qxF /.stoda/ "$exclude" 2>/dev/null; then

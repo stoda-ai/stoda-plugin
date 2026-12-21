@@ -6,49 +6,39 @@
 #   nothing         nothing to commit, nothing to push
 # Every other verdict refuses, and is followed by the lines the skill relays word for word, ending in Next::
 #   no-repo, busy, detached, no-remote, template-remote, remote-mismatch, branch-mismatch, env-tracked,
-#   env-in-history, too-big, nested-repo, env-not-ignored, secret-in-files, error git, and outside an app folder the
-#   app probe's own verdict (no-app, nested-repo, error)
-# In a template app (ADR-035) it first runs template-check.sh save, the host-execution rule's check:
-#   template-refused   something only removing it settles (the check's lines follow)
-#   template-confirm   an AGENTS.md or .gitignore change the builder may accept with template-check.sh accept
+#   env-in-history, too-big, nested-repo, env-not-ignored, secret-in-files, git-unsafe (a Git setting from a file in
+#   the app's folder, or a filter that can't be switched off), error git, and outside an app the app
+#   probe's own verdict (no-app <reason>, error <what>)
+# The ship skill runs app-check.sh (the tripwire for instruction files and nested repositories) before this.
 # Counts come from what `git add -A` would stage, so they match what save-commit.sh commits. Nothing is
 # fetched: "unpushed" is measured against the last known state of origin.
 # Usage: save-preflight.sh
 set -Eeuo pipefail
 # shellcheck source=app-root.sh source-path=SCRIPTDIR
 source "${BASH_SOURCE[0]%/*}/app-root.sh"
-probe=$("${BASH_SOURCE[0]%/*}/app-probe.sh" --template)
-[[ "$probe" == "app "* || "$probe" == template ]] || { printf '%s\n' "$probe"; exit 0; }
+probe=$("${BASH_SOURCE[0]%/*}/app-probe.sh")
+[[ "$probe" == app ]] || { printf '%s\n' "$probe"; exit 0; }
 
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export LC_ALL=C
 # shellcheck source=save-lib.sh source-path=SCRIPTDIR
 source "$scripts/save-lib.sh"
-if [[ "$probe" == template ]]; then
-  check=$("$scripts/template-check.sh" save) || check=
-  case "${check%%$'\n'*}" in
-    ok) ;;
-    confirm) printf 'template-confirm\n%s\n' "${check#*$'\n'}"; exit 0 ;;
-    refused) printf 'template-refused\n%s\n' "${check#*$'\n'}"; exit 0 ;;
-    *)
-      echo "template-refused"
-      echo "I couldn't check your app's folder before saving, so nothing was saved."
-      echo "Next: /stoda:doctor"
-      exit 0
-      ;;
-  esac
-  # Every git command below runs with Git's filters and textconvs switched off (template-lib.sh), so none
-  # runs a program of this computer's on files the container wrote (ADR-035 Decision 9).
-  # shellcheck source=template-lib.sh source-path=SCRIPTDIR
-  source "$scripts/template-lib.sh"
-  if ! tl_git_quiet_init; then
-    echo "template-refused"
+# Every git command below runs with Git's filters and textconvs switched off (git-guard.sh), so none runs a program
+# of this computer's on files the container wrote; and no Git setting may come from a file the container can write.
+# shellcheck source=git-guard.sh source-path=SCRIPTDIR
+source "$scripts/git-guard.sh"
+in_app=$(gg_config_in_app)
+if [[ -n "$in_app" ]] || ! gg_quiet_init; then
+  echo "git-unsafe"
+  if [[ -n "$in_app" ]]; then
+    echo "Git on this computer reads settings from a file inside your app's folder ($(paste -sd, - <<< "$in_app" | sed 's/,/, /g')), which the app can change, so nothing was saved."
+  else
     echo "Git's settings on this computer name a filter I can't switch off for this save, so nothing was saved."
-    echo "Next: /stoda:doctor"
-    exit 0
   fi
-  git() { command git ${tl_git_quiet[@]+"${tl_git_quiet[@]}"} "$@"; }
+  echo "Next: /stoda:doctor"
+  exit 0
 fi
+git() { command git ${gg_quiet[@]+"${gg_quiet[@]}"} "$@"; }
 # Git's own messages can quote a URL with a token in it; the verdicts say everything the user needs.
 exec 2>/dev/null
 trap 'echo "error git"; echo "Something in git stopped the save; nothing was pushed."; echo "Next: /stoda:doctor"; exit 6' ERR

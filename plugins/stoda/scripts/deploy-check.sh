@@ -1,366 +1,455 @@
 #!/usr/bin/env bash
-# Is this app ready to hand to Stoda? Runs the deploy checks and prints one row per check, in order:
-#   <n> ok [<note>]
-#   <n> fail <what is wrong and the one-line fix>
-#   <n> skip <why it couldn't be checked>
-# then `result passed`, or `result failed <n>...`. Never prints a .env value; names and places only.
-#    1 health endpoint          src/app/api/health/route.ts answers {status: 'ok'}
-#    2 no keys in the code      save's secret scan over every file git would save; a key only in an earlier
-#                               checkpoint is a note for the admin, since replacing the key can't clear history
-#    3 .env stays private       .env.example is saved, .env is git-ignored and no .env file is saved (one in an
-#                               earlier checkpoint is a note, as in 2)
-#    4 database schema          prisma/schema.prisma has at least one model
-#    5 Dockerfile               present; a change since the first checkpoint is noted
-#    6 no localhost             nothing under src/ points at this Mac
-#    7 boot test                builds the production image and runs the app's scripts/boot-test.sh against it;
-#                               takes minutes, and the test is cut off after 300s. The output, with .env secrets
-#                               masked, is in .stoda/boot-test.log
-#    8 own repo                 origin is a GitHub repo, not the shared template (config/stoda.md's template_repo)
-#    9 saved                    save-preflight.sh says nothing is waiting to be saved or pushed
-#   10 environment variables    env-inventory.sh finds nothing
-#   11 names match              app.json and package.json have the same name
-#   12 team access              always skipped: no team is named since the client profiles went (ADR-035 Story 5)
-#   13 app answers              /api/health returns 200 on the running app
-#   14 migrations               every schema change has a migration (app-compose.sh migrate-check)
-# With check numbers, runs only those. A full run records deploy_check in .stoda/state.json as {at, passed, failed}:
-# its time, whether nothing failed, and the failed check numbers. A partial run updates an earlier record's failed
-# list for the checks it ran and sets rows_at; it never sets passed to true and records nothing without a full run.
-# Usage: deploy-check.sh [n...]
-set -uo pipefail
+# Will Aegis accept this repository? Answers before a push, from Aegis's own contract rules (the verbatim copies in
+# scripts/contract/) and package.json, with no Docker, no network and nothing run from the app's folder: package.json
+# and the app's files are read as data only (jq, grep, find), never with npm or node.
+#
+# Output: one row per rule, one line each, then a summary line:
+#   <pass|warn|fail> <rule-id> <one-line text, with the fix for a warn or fail>
+#   result <pass|warn|fail>
+# The summary is the worst row: fail if any row failed, else warn if any row warned, else pass.
+# Rows, in this order (rows marked * appear only when they apply):
+#   package     package.json parses and has a `build` script (Aegis runs `npm install`, then `npm run build`)
+#   output      what Aegis will deploy: a Next.js server (warn on output: 'export'), SvelteKit 2 (Stoda supplies the
+#               adapter), SvelteKit 3+ (needs @sveltejs/adapter-node imported in the Vite config, outside a comment),
+#               anything else warn: Aegis also deploys any build that writes dist/index.html or build/index.html,
+#               framework or not, which only running the build shows
+#   database    Aegis's detect_database_need verdict; `needed` needs scripts["stoda:boot"]
+#   health      Aegis checks / on every app (it must not answer 5xx); a database app with no /api/health route warns,
+#               since Aegis asks for one only when the repository's Stoda record declares its own database endpoint
+#   jobs        stoda.jobs, when declared, is a JSON array under 16 KB
+#   dockerfile* a Dockerfile (Aegis ignores it), naming the system packages it installs
+#   compose*    a docker-compose.yml / compose.yml (Aegis ignores it)
+#   app-json*   an app.json (Aegis ignores it)
+#   engines*    engines.node admits no Node 22 (Aegis runs the app on Node 22)
+#   lockfile*   a lockfile other than package-lock.json (Aegis runs npm install)
+#   workspaces* package.json declares workspaces
+#   viewer      the app reads X-Stoda-Viewer-Email or Cf-Access-Authenticated-User-Email; warn when it reads
+#               neither and has its own sign-in
+# Exit: 0 when the result is pass or warn, 1 when it is fail, 2 when given an argument (it takes none), 6 outside an
+# app (app-root.sh's require_app prints the probe's verdict and the lines to relay, ending in Next:).
+# Usage: deploy-check.sh
+set -euo pipefail
 # shellcheck source=app-root.sh source-path=SCRIPTDIR
 source "${BASH_SOURCE[0]%/*}/app-root.sh"
 
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if (( $# > 0 )); then
+  echo "usage: deploy-check.sh   (it takes no arguments)"
+  exit 2
+fi
+require_app
 export LC_ALL=C
-# shellcheck source=save-lib.sh source-path=SCRIPTDIR
-source "$scripts/save-lib.sh"
-# shellcheck source=setup-lib.sh source-path=SCRIPTDIR
-source "$scripts/setup-lib.sh"
-# Tools' own messages can quote a URL with a token in it, or a .env line.
-exec 2>/dev/null
 
-config() { "$scripts/config-value.sh" "$1"; }
-admin=$(config admin_contact)
-template=$(config template_repo | tr '[:upper:]' '[:lower:]')
-word='^[A-Za-z0-9._-]{1,100}$'
+worst=pass
+row() {
+  case "$1" in
+    fail) worst=fail ;;
+    warn) [[ "$worst" == fail ]] || worst=warn ;;
+  esac
+  # One line per row, whatever a file name or a package.json value holds.
+  printf '%s %s %s\n' "$1" "$2" "$(printf '%s' "$3" | tr '\n\r\t' '   ')"
+}
 
-selected=()
-if (( $# == 0 )); then
-  selected=(1 2 3 4 5 6 7 8 9 10 11 12 13 14)
-else
-  for n in "$@"; do
-    if [[ ! "$n" =~ ^([1-9]|1[0-4])$ ]]; then
-      echo "usage: deploy-check.sh [n...]   (n: a check number from 1 to 14)"
-      exit 2
-    fi
-    selected+=("$n")
+# True when package.json declares $1 as a dependency or devDependency.
+declares() {
+  jq -e --arg d "$1" '((.dependencies // {}) | type == "object" and has($d))
+    or ((.devDependencies // {}) | type == "object" and has($d))' package.json >/dev/null 2>&1
+}
+
+# Runs shell code $2 after sourcing contract script $1, in a plain sh, as Aegis runs it: sourced into this bash script
+# under errexit and pipefail, its `| grep -q` pipelines fail (the upstream command gets SIGPIPE) and a schema-only
+# Prisma app reads as indeterminate instead of needed.
+contract() {
+  sh -c '. "$1"; eval "$2"' sh "$scripts/contract/$1" "$2" 2>/dev/null
+}
+
+# The first of the given paths that is a regular file (not a symlink); returns 1 when none is.
+first_file() {
+  local f
+  for f in "$@"; do
+    if [[ -f "$f" && ! -L "$f" ]]; then printf '%s' "$f"; return 0; fi
   done
+  return 1
+}
+
+# A file name as a row shows it: anything but plain path characters becomes `?`.
+shown() { printf '%s' "$1" | tr -c 'A-Za-z0-9._/+@-' '?'; }
+
+# True when any of the given files exists (regular, not a symlink) and matches extended regex $1.
+config_matches() {
+  local pattern=$1 f
+  shift
+  for f in "$@"; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    grep -Eq "$pattern" "$f" && return 0
+  done
+  return 1
+}
+
+# ---- package: package.json parses and has a build script -------------------------------------------------------
+# require_app already proved package.json is one JSON object.
+# Only a string is a script npm can run: "build": {} or 1 is none.
+build=$(jq -r '(.scripts // {}) | if type == "object" and (.build | type) == "string" then .build else "" end' package.json)
+if [[ "$build" =~ [^[:space:]] ]]; then
+  row pass package "package.json reads, and it has a build script (Aegis runs npm install, then npm run build)"
+else
+  row fail package "package.json has no build script, so Aegis can't build the app. Fix: add \"build\" to its \"scripts\" (for Next.js \"next build\", for Vite or SvelteKit \"vite build\")"
 fi
 
-ok() { echo "$current ok${1:+ $1}"; }
-fail() { echo "$current fail $1"; failed+=("$current"); }
-skip() { echo "$current skip $1"; }
+# ---- output: what Aegis will deploy ----------------------------------------------------------------------------
+# Aegis decides the output after `npm run build` (detect_output.sh's detect_build_output), so before a build this row
+# predicts it. The framework predicates run from the contract copy itself: is_next_app, is_sveltekit_app and
+# sveltekit_3_or_later (with SVELTEKIT_MAJOR set). The rest mirrors these lines:
+#   - detect_output.sh detect_build_output's order: SvelteKit 3+ first (never when Next is declared), then the static
+#     conventions dist/index.html and build/index.html, then detect_next (out/index.html for an export, .next/ for a
+#     server); a build it can't classify is unsupported;
+#   - its SvelteKit 3 refusal, whose ERROR text ($kit3_error) the SvelteKit 3 rows quote word for word;
+#   - build_server_artifact.sh's prepare_server_config: Stoda supplies adapter-node only for SvelteKit 2, and
+#     "SvelteKit 3 reads no svelte.config.*", so only the Vite config sets a SvelteKit 3 adapter.
+# Aegis reads SVELTEKIT_MAJOR from the installed @sveltejs/kit (record_framework, after npm install). Here it comes from
+# package-lock.json, else node_modules (read as data), else the first number of package.json's declared range.
+kit3_error="SvelteKit 3 build produced no server: set adapter to @sveltejs/adapter-node in the sveltekit({...}) call in your Vite config. Stoda supplies the adapter only for SvelteKit 2."
+is_next=; if contract detect_output.sh is_next_app; then is_next=1; fi
+is_kit=; if contract detect_output.sh is_sveltekit_app; then is_kit=1; fi
+vite_configs=(vite.config.js vite.config.ts vite.config.mjs vite.config.mts vite.config.cjs vite.config.cts)
+svelte_configs=(svelte.config.js svelte.config.ts svelte.config.mjs svelte.config.cjs)
 
-in_repo() { [[ "$(git rev-parse --show-toplevel)" == "$(pwd -P)" ]]; }
-not_repo() { fail "this folder isn't linked to GitHub: /stoda:doctor"; }
-
-# The origin repo's lowercased <owner>/<repo>, when its characters are plain.
-origin_slug() {
-  local slug
-  slug=$(repo_slug "$(git remote get-url origin)")
-  slug_ok "$slug" && echo "$slug"
-}
-
-check_1() {
-  local f=src/app/api/health/route.ts
-  if [[ -f "$f" ]] && grep -qE "status:[[:space:]]*['\"]ok['\"]" < "$f"; then
-    ok
-  else
-    fail "the health check ($f) is missing or changed: ask me to put back the template's version"
+kit_major() {
+  local v=
+  if [[ -f package-lock.json && ! -L package-lock.json ]]; then
+    v=$(jq -r '((.packages // {})["node_modules/@sveltejs/kit"].version // (.dependencies // {})["@sveltejs/kit"].version // "") | strings' \
+      package-lock.json 2>/dev/null || true)
   fi
+  if [[ -z "$v" && -f node_modules/@sveltejs/kit/package.json && ! -L node_modules/@sveltejs/kit/package.json ]]; then
+    v=$(jq -r '(.version // "") | strings' node_modules/@sveltejs/kit/package.json 2>/dev/null || true)
+  fi
+  if [[ -z "$v" ]]; then
+    v=$(jq -r '((.dependencies // {})["@sveltejs/kit"] // (.devDependencies // {})["@sveltejs/kit"] // "") | strings' \
+      package.json 2>/dev/null || true)
+  fi
+  # 2 for "2.5.0", "^2.5.0" and ">=2 <3"; nothing for "latest", "*" or a git URL.
+  if [[ "$v" =~ ^[^0-9]*([0-9]{1,3})(\.|$|[^0-9]) ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
 }
 
-# Prints "<path> (<kind>)" for each file git would save now that holds a key or is a key file.
-tree_secrets() {
-  {
-    git ls-files -z -co --exclude-standard | while IFS= read -r -d '' path; do
-      if is_env_path "$path"; then continue; fi
-      [[ "$path" != *[[:cntrl:]]* && -f "$path" && ! -L "$path" ]] || continue
-      if (( $(wc -c < "$path") > 5242880 )) || ! grep -Iq . < "$path"; then continue; fi
-      printf 'diff --git a/x b/x\n+++ b/%s\n@@\n' "$path"
-      sed 's/^/+/' < "$path"
-    done | secret_text_hits
-    git ls-files -z -co --exclude-standard | secret_name_hits
-  } | sort -u
+# Whether one of files "${@:2}" imports @sveltejs/<$1> (an import ... from, a require( or an import( of it) in its
+# code: block comments and // comments are removed and each statement (split at ; and line ends) is read on its own,
+# so the name in a comment is no import and two imports on one line are two. It can't tell an unused import from a
+# used one; callers treat a name it doesn't find imported but that is there (mentioned) as unknown, never as absent.
+imports() {
+  local name=$1 f
+  shift
+  for f in "$@"; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    awk 'BEGIN { RS = "\001" } { gsub(/\/\*([^*]|\*+[^*\/])*\*+\//, ""); print }' "$f" 2>/dev/null \
+      | sed -E 's#(^|[[:space:]])//.*##' | tr ';' '\n' \
+      | grep -E "(from[[:space:]]*['\"]@sveltejs/${name}['\"]|(require|import)[[:space:]]*\\([[:space:]]*['\"]@sveltejs/${name}['\"])" > /dev/null \
+      && return 0
+  done
+  return 1
 }
 
-# The same, for every line and file ever added in any checkpoint on any branch.
-history_secrets() {
-  {
-    git -c core.quotePath=false log -p -m --no-renames --all -U0 --format= --no-ext-diff --no-color | secret_text_hits
-    git log -m --no-renames --all --format= --name-only -z --diff-filter=A | secret_name_hits
-  } | sort -u
-}
-
-check_2() {
-  local now saved hits
-  in_repo || { not_repo; return; }
-  now=$(tree_secrets)
-  # Every checkpoint, HEAD included, so a key only in an unsaved edit of a saved file doesn't count as saved.
-  saved=$(history_secrets)
-  if [[ -n "$now" ]]; then
-    hits=$(joined ', ' "$(head -n 5 <<< "$now")")
-    if [[ -n "$saved" ]]; then
-      fail "a key is written into $hits: move it into .env with /stoda:add-secret; it is already saved, so tell $admin so the key can be replaced"
-    else
-      fail "a key is written into $hits: move it into .env with /stoda:add-secret"
+if [[ -n "$is_next" ]]; then
+  next_config=$(first_file next.config.js next.config.mjs next.config.ts next.config.cjs next.config.mts || true)
+  if [[ -n "$next_config" ]] && grep -Eq "output[\"']?[[:space:]]*:[[:space:]]*[\"'\`]export[\"'\`]" "$next_config"; then
+    row warn output "Next.js with output: 'export' in $next_config: Aegis deploys it as a static site (out/), with no API routes, server pages or viewer headers. Fix: remove output: 'export' unless the app is meant to be static"
+  else
+    row pass output "Next.js app: Aegis builds and runs it as a server (it sets output: 'standalone' itself)"
+  fi
+elif [[ -n "$is_kit" ]]; then
+  major=$(kit_major)
+  if [[ -z "$major" ]]; then
+    row warn output "SvelteKit app whose version can't be read from package.json; Stoda supplies the adapter for SvelteKit 2 only. Fix: give @sveltejs/kit a version range such as \"^2.0.0\""
+  elif ! contract detect_output.sh "SVELTEKIT_MAJOR=$major; sveltekit_3_or_later"; then
+    row pass output "SvelteKit $major app: Stoda supplies @sveltejs/adapter-node when it builds"
+  else
+    server_code=
+    if [[ -d src/routes && ! -L src/routes ]]; then
+      server_code=$(find src/routes -type f \( -name '+server.*' -o -name '+page.server.*' -o -name '+layout.server.*' \) 2>/dev/null || true)
+      server_code=${server_code%%$'\n'*}
     fi
-  elif [[ -n "$saved" ]]; then
-    ok "an earlier checkpoint holds a key, in $(joined ', ' "$(head -n 5 <<< "$saved")"): tell $admin so the key can be replaced"
-  else
-    ok
-  fi
-}
-
-check_3() {
-  in_repo || { not_repo; return; }
-  local now saved
-  now=$(git ls-files -z | env_paths | sort -u)
-  saved=$(git log -m --no-renames --all --format= --name-only -z | env_paths | sort -u)
-  if [[ -n "$now" ]]; then
-    fail "$(joined ', ' "$(head -n 5 <<< "$now")") is saved, so your keys may be on GitHub: tell $admin, who will help you replace them"
-  elif ! git ls-files --error-unmatch .env.example >/dev/null; then
-    fail ".env.example isn't saved: ask me to create it, then /stoda:save"
-  elif ! git check-ignore -q .env; then
-    fail ".gitignore doesn't keep .env on this Mac: ask me to add .env, .env.* and !.env.example to it"
-  elif [[ -n "$saved" ]]; then
-    ok "$(joined ', ' "$(head -n 5 <<< "$saved")") was saved in an earlier checkpoint: tell $admin so the keys in it can be replaced"
-  else
-    ok
-  fi
-}
-
-check_4() {
-  if [[ ! -f prisma/schema.prisma ]]; then
-    fail "prisma/schema.prisma is missing: ask $admin"
-  elif grep -qE '^[[:space:]]*model[[:space:]]+[A-Za-z_]' < prisma/schema.prisma; then
-    ok
-  else
-    fail "prisma/schema.prisma has no tables: add one with /stoda:db-model"
-  fi
-}
-
-check_5() {
-  local first
-  if [[ ! -f Dockerfile ]]; then
-    fail "the Dockerfile is missing: ask $admin"
-    return
-  fi
-  first=$(git rev-list --max-parents=0 HEAD | tail -n 1)
-  if [[ -n "$first" ]] && ! git diff --quiet "$first" -- Dockerfile; then
-    ok "changed since your app was made; mention it to $admin"
-  else
-    ok
-  fi
-}
-
-check_6() {
-  local hits
-  hits=$(grep -rnE --exclude-dir=generated 'localhost|127\.0\.0\.1' src \
-    | awk '{ rest = $0; sub(/^[^:]*:[0-9]+:/, "", rest); if (rest !~ /^[ \t]*(\/\/|\/\*|\*)/) { match($0, /^[^:]*:[0-9]+/); print substr($0, 1, RLENGTH) } }' \
-    | while IFS= read -r hit; do printable "$hit"; done | head -n 3)
-  hits=$(joined ', ' "$hits")
-  if [[ -z "$hits" ]]; then
-    ok
-  else
-    fail "$hits point at this Mac (localhost), which won't exist once deployed: ask me to use an environment variable"
-  fi
-}
-
-# Removes what an interrupted or finished boot test leaves behind: the unmasked output and the image.
-boot_cleanup() {
-  if [[ -n "${boot_raw-}" ]]; then rm -f "$boot_raw"; fi
-  if [[ -n "${boot_tag-}" ]]; then docker image rm "$boot_tag" >/dev/null; fi
-  boot_raw=''
-  boot_tag=''
-}
-
-check_7() {
-  local log=.stoda/boot-test.log masked status
-  if [[ ! -f scripts/boot-test.sh ]]; then
-    fail "scripts/boot-test.sh is missing, so the app can't be tested the way Stoda deploys it: ask $admin"
-    return
-  fi
-  if ! docker info >/dev/null; then
-    fail "OrbStack isn't running: open it, then check again"
-    return
-  fi
-  # A log from an earlier run must not be read as this one's.
-  if [[ -L .stoda || -L "$log" ]] || ! mkdir -p .stoda; then log=; else rm -f "$log"; fi
-  # One tag per app folder, so two apps checked at once don't share an image.
-  boot_tag=stoda-deploy-check-$(pwd -P | git hash-object --stdin | cut -c1-12)
-  boot_raw=$(mktemp)
-  trap boot_cleanup EXIT
-  trap 'boot_cleanup; exit 130' INT TERM HUP
-  SECONDS=0
-  status=build
-  if docker build -t "$boot_tag" . > "$boot_raw" 2>&1; then
-    status=boot
-    if bounded "${STODA_BOOT_LIMIT:-300}" sh scripts/boot-test.sh "$boot_tag" >> "$boot_raw" 2>&1; then status=ok; fi
-  fi
-  if [[ -n "$log" ]]; then
-    masked=$(mktemp .stoda/boot-test.log.XXXXXX)
-    mask_env < "$boot_raw" > "$masked"
-    mv "$masked" "$log"
-  fi
-  boot_cleanup
-  trap - EXIT INT TERM HUP
-  case $status in
-    ok) ok "built and passed in ${SECONDS}s" ;;
-    build) fail "the production version of your app didn't build: ask me to read .stoda/boot-test.log" ;;
-    boot) fail "the production version built but failed its boot test: ask me to read .stoda/boot-test.log" ;;
-  esac
-}
-
-check_8() {
-  local slug
-  in_repo || { not_repo; return; }
-  if ! git remote get-url origin >/dev/null; then
-    fail "this folder isn't linked to a GitHub repo: /stoda:doctor"
-  elif ! slug=$(origin_slug); then
-    fail "this folder saves to an unusual address: ask $admin"
-  elif [[ -n "$template" && "$slug" == "$template" ]]; then
-    fail "this folder is the shared template, not your own app: make your own with /stoda:new-app"
-  else
-    ok "$slug"
-  fi
-}
-
-check_9() {
-  local out verdict guidance next
-  out=$("$scripts/save-preflight.sh")
-  if [[ "$out" == env-staged* ]]; then out=$(tail -n +3 <<< "$out"); fi
-  verdict=$(head -n 1 <<< "$out")
-  guidance=$(sed -n 2p <<< "$out")
-  next=$(sed -n 's/^Next: //p' <<< "$out" | head -n 1)
-  case $verdict in
-    nothing) ok ;;
-    "ok "*) fail "you have changes that aren't saved yet: run /stoda:save" ;;
-    "unpushed "*) fail "you have saves that aren't on GitHub yet: run /stoda:save" ;;
-    *)
-      [[ -n "$guidance" ]] || guidance="The save check couldn't run."
-      [[ -n "$next" ]] || next=/stoda:doctor
-      fail "$guidance Then: $next"
-      ;;
-  esac
-}
-
-check_10() {
-  local out parts=() list
-  out=$("$scripts/env-inventory.sh")
-  if [[ "$out" == error* ]]; then
-    fail "there is no src folder to check"
-    return
-  fi
-  list=$(joined ', ' "$(sed -n 's/^missing-example //p' <<< "$out")")
-  [[ -z "$list" ]] || parts+=(".env.example has no line for $list: I can add the missing lines")
-  list=$(joined ', ' "$(sed -n 's/^empty //p' <<< "$out")")
-  [[ -z "$list" ]] || parts+=(".env has no value for $list: add it with /stoda:add-secret")
-  list=$(joined ', ' "$(sed -n 's/^invalid //p' <<< "$out")")
-  [[ -z "$list" ]] || parts+=("Docker can't read the .env line for $list: fix it with /stoda:add-secret")
-  list=$(joined ', ' "$(sed -n 's/^in-compose //p' <<< "$out")")
-  [[ -z "$list" ]] || parts+=("$list is written into docker-compose.yml, which is saved to GitHub: ask me to move it into .env with /stoda:add-secret, and tell $admin so the key can be replaced")
-  list=$(joined ', ' "$(sed -n 's/^public //p' <<< "$out")")
-  [[ -z "$list" ]] || parts+=("$list is fixed into the page when the app is built, so the value Stoda sets when it deploys never reaches it, and every visitor can read it: ask me to read it in server code under a name without NEXT_PUBLIC_")
-  list=$(joined ', ' "$(sed -n 's/^untrimmed //p' <<< "$out" | head -n 3)")
-  [[ -z "$list" ]] || parts+=("a key is read without .trim() ($list): if the key is required, ask me to throw an error when it's missing; if it's optional, ask me to read it with .trim()")
-  if (( ${#parts[@]} > 0 )); then
-    fail "$(joined '; ' "$(printf '%s\n' "${parts[@]}")")"
-    return
-  fi
-  list=$(joined ', ' "$(sed -n 's/^dynamic //p' <<< "$out" | head -n 3)")
-  if [[ -n "$list" ]]; then ok "process.env is read by a computed name at $list; check those by hand"; else ok; fi
-}
-
-check_11() {
-  local app pkg slug
-  app=$(jq -r '.name // ""' < app.json) || app=
-  pkg=$(jq -r '.name // ""' < package.json) || pkg=
-  [[ "$app" =~ $word ]] || app="(none)"
-  [[ "$pkg" =~ $word ]] || pkg="(none)"
-  if [[ "$app" == "$pkg" && "$app" != "(none)" ]]; then
-    ok "$app"
-  else
-    if in_repo && slug=$(origin_slug) && app_repo "${slug#*/}"; then
-      fail "app.json says $app but package.json says $pkg: I can set both to your repo's name, ${slug#*/}"
+    [[ -n "$server_code" ]] || server_code=$(first_file src/hooks.server.js src/hooks.server.ts || true)
+    if imports adapter-node "${vite_configs[@]}"; then
+      row pass output "SvelteKit $major app with @sveltejs/adapter-node in its Vite config: Aegis deploys its server"
+    elif config_matches '@sveltejs/adapter-node' "${vite_configs[@]}"; then
+      row warn output "SvelteKit $major app whose Vite config names @sveltejs/adapter-node, but not in an import I can read (in a comment, say), so I can't tell whether it uses it. $kit3_error"
+    elif [[ -n "$server_code" ]] && imports 'adapter-(static|auto)' "${vite_configs[@]}" "${svelte_configs[@]}"; then
+      row fail output "SvelteKit $major with adapter-static or adapter-auto and server code ($(shown "$server_code")): Aegis refuses the build. $kit3_error"
+    elif config_matches '@sveltejs/adapter-node' "${svelte_configs[@]}"; then
+      row warn output "SvelteKit $major sets adapter-node in svelte.config, which SvelteKit 3 doesn't read. $kit3_error"
     else
-      fail "app.json says $app but package.json says $pkg: fix check 8 first"
+      row warn output "SvelteKit $major with no @sveltejs/adapter-node in its Vite config: Aegis refuses a SvelteKit 3 build without build/index.js. $kit3_error"
     fi
   fi
-}
+elif declares vite || declares react-scripts || declares astro || declares parcel || declares @vue/cli-service; then
+  row warn output "Looks like a static site: Aegis deploys it only if npm run build writes dist/index.html or build/index.html, which can't be known before a build. Fix: make sure the build writes one of them"
+else
+  # Aegis takes any build that writes dist/index.html or build/index.html, framework or not: only the build shows it.
+  row warn output "Not Next.js or SvelteKit: Aegis deploys this app only if npm run build writes dist/index.html or build/index.html (a static site), which can't be known before a build. Fix: make sure the build writes one of them, or build the app with Next.js or SvelteKit"
+fi
 
-check_12() {
-  if ! command -v gh >/dev/null || ! gh auth status >/dev/null; then
-    skip "GitHub isn't signed in on this Mac (/stoda:setup), so team access wasn't checked"
-    return
+# ---- database: Aegis's detect_database_need --------------------------------------------------------------------
+database_need=$("$scripts/database-need.sh") || database_need="indeterminate detection_failed"
+read -r database_need database_reason <<< "$database_need" || true
+# build_server_artifact.sh's boot_command_b64: a blank stoda:boot declares nothing; "scripts" that isn't an object
+# can't be read and fails the build.
+boot=$(jq -r '(.scripts // {}) | if type == "object" then (.["stoda:boot"] // "" | tostring) else "" end' package.json)
+scripts_type=$(jq -r '(.scripts // {}) | type' package.json)
+boot_missing='database app declares no scripts["stoda:boot"]: add "stoda:boot": "prisma migrate deploy" to package.json ("true" if migrated outside Stoda), or "database": "none" to its "stoda" block if no database'
+case "$database_need" in
+  needed)
+    if [[ "$scripts_type" != object ]]; then
+      row fail database "boot command could not be read: \"scripts\" in package.json isn't an object. Fix: make \"scripts\" an object with a \"stoda:boot\" entry"
+    elif [[ "$boot" =~ [^[:space:]] ]]; then
+      row pass database "Needs a PostgreSQL database; Aegis runs scripts[\"stoda:boot\"] before the app starts"
+    else
+      row fail database "$boot_missing"
+    fi
+    ;;
+  not_needed)
+    if jq -e '.stoda.database == "none"' package.json >/dev/null 2>&1; then
+      row pass database "No database: package.json says \"stoda\": {\"database\": \"none\"}, which Aegis takes over anything it detects"
+    else
+      row pass database "No database: Aegis finds no PostgreSQL database declared (by Prisma, Drizzle or node-pg-migrate)"
+    fi
+    ;;
+  *)
+    case "$database_reason" in
+      conflicting_engine_evidence) why="the app declares PostgreSQL and another database engine at once. Fix: remove the one it doesn't use" ;;
+      prisma_schema_unreadable) why="the app uses Prisma but Aegis can't read a database provider from its schema (prisma/, or the path in package.json's \"prisma\".\"schema\"). Fix: set provider = \"postgresql\" in the schema's datasource block, or add \"database\": \"none\" to package.json's \"stoda\" block" ;;
+      drizzle_driver_unknown) why="the app uses Drizzle but declares no database driver Aegis knows (pg, postgres, @neondatabase/serverless, mysql2 or better-sqlite3). Fix: add the driver it uses, or add \"database\": \"none\" to package.json's \"stoda\" block" ;;
+      *) why="package.json can't be read. Fix: make package.json one valid JSON object" ;;
+    esac
+    row fail database "Aegis can't tell whether the app needs a database (indeterminate${database_reason:+ $database_reason}): $why"
+    ;;
+esac
+
+# ---- health ----------------------------------------------------------------------------------------------------
+# Aegis's default health gate, as app-run.sh's health wait mirrors it: / answering 200-499 with no viewer, for every
+# app. Aegis asks /api/health (200-399) only of a repository whose Stoda record declares its own database endpoint,
+# which can't be read from the app's files: a database app without the route warns, it doesn't fail (ADR-035 Decision 3).
+if [[ "$database_need" == needed ]]; then
+  health=$(first_file app/api/health/route.{ts,js,tsx,jsx,mjs} src/app/api/health/route.{ts,js,tsx,jsx,mjs} \
+    src/routes/api/health/+server.{ts,js} pages/api/health.{ts,js} src/pages/api/health.{ts,js} \
+    pages/api/health/index.{ts,js} src/pages/api/health/index.{ts,js} || true)
+  if [[ -n "$health" ]]; then
+    row pass health "Aegis checks the home page: / must not answer with a server error (5xx) to a visitor who isn't signed in. The app also has a health page at /api/health ($health), which must answer 200 once the database is reachable"
+  else
+    if [[ -n "$is_kit" ]]; then where=src/routes/api/health/+server.ts
+    elif [[ -d src/app ]]; then where=src/app/api/health/route.ts
+    else where=app/api/health/route.ts; fi
+    row warn health "Aegis checks the home page, /, and this database app has no /api/health page, which Aegis requires only when the repository's Stoda record declares its own database endpoint. Fix: add $where answering 200 with {\"status\": \"ok\"}"
   fi
-  # No team is named since the client profiles went (ADR-035 Story 5), so team access isn't checked.
-  skip "the GitHub team isn't configured; ask $admin"
+else
+  row pass health "No database. Aegis checks the home page: / must not answer with a server error (5xx) to a visitor who isn't signed in"
+fi
+
+# ---- jobs: stoda.jobs ------------------------------------------------------------------------------------------
+# Mirrors build_server_artifact.sh's jobs_declaration_b64, whose refusal texts these start with: unreadable, not an
+# array, over 16 KB (16384 bytes of compact JSON). Every other job rule belongs to Aegis's publish step.
+if ! jobs=$(jq -c '.stoda.jobs | select(. != null and . != [])' package.json 2>/dev/null); then
+  row fail jobs "job declaration could not be read. Fix: make \"stoda\" in package.json an object whose \"jobs\" is a JSON array"
+elif [[ -z "$jobs" ]]; then
+  row pass jobs "No scheduled jobs declared (stoda.jobs)"
+elif [[ "$jobs" != "["* ]]; then
+  row fail jobs "stoda.jobs in package.json must be a JSON array. Fix: write the jobs as a list, [ {...}, {...} ]"
+elif (( $(printf '%s' "$jobs" | wc -c) > 16384 )); then
+  row fail jobs "stoda.jobs in package.json is over 16 KB. Fix: shorten the job list, or move long commands into a script under jobs/"
+else
+  row pass jobs "stoda.jobs is a JSON array under 16 KB"
+fi
+
+# ---- things Aegis ignores --------------------------------------------------------------------------------------
+# The system packages Dockerfile $1 installs: the words after `apt-get install`, `apt install` or `apk add` that are
+# not options, continuation lines joined, version pins dropped, each named once.
+docker_packages() {
+  awk '
+    { sub(/\r$/, "") }
+    /\\$/ { sub(/\\$/, ""); buf = buf $0 " "; next }
+    { print buf $0; buf = "" }
+    END { if (buf != "") print buf }
+  ' "$1" | awk '
+    {
+      n = split($0, w, /[[:space:]]+/); on = 0; prev = ""
+      for (i = 1; i <= n; i++) {
+        t = w[i]; stop = 0
+        if (t == "&&" || t == "||" || t == ";" || t == "|") { on = 0; prev = t; continue }
+        if (t ~ /;$/) { sub(/;$/, "", t); stop = 1 }
+        if (on && t != "" && t !~ /^-/ && t ~ /^[A-Za-z0-9][A-Za-z0-9.+_:=-]*$/) { sub(/[=:].*$/, "", t); print t }
+        if ((prev == "apt-get" || prev == "apt") && t == "install") on = 1
+        if (prev == "apk" && t == "add") on = 1
+        if (stop) on = 0
+        prev = t
+      }
+    }
+  ' | awk '!seen[$0]++' | tr '\n' ' '
 }
 
-check_13() {
-  local out
-  out=$("$scripts/check-url.sh" /api/health)
-  case $out in
-    "ok 200") ok ;;
-    "fail refused") fail "the app isn't running: start it with /stoda:start, then check again" ;;
-    "fail no-answer") fail "the app didn't answer within a minute: see what went wrong with /stoda:logs" ;;
-    *) fail "the app answered /api/health with ${out#fail }: see what went wrong with /stoda:logs" ;;
-  esac
-}
-
-check_14() {
-  local out
-  if ! docker info >/dev/null; then
-    fail "OrbStack isn't running: open it, then check again"
-    return
+dockerfile=$(first_file Dockerfile dockerfile || true)
+if [[ -n "$dockerfile" ]]; then
+  packages=$(docker_packages "$dockerfile")
+  packages=${packages% }
+  if [[ -n "$packages" ]]; then
+    row warn dockerfile "Aegis doesn't use the Dockerfile, so the deployed app won't have the system packages it installs: $packages. Fix: drop what the app doesn't need, or use an npm package instead"
+  else
+    row warn dockerfile "Aegis doesn't use the Dockerfile: nothing it sets up (its start command, settings or files) happens when Stoda deploys. Fix: nothing, unless the app relies on it"
   fi
-  out=$("$scripts/app-compose.sh" migrate-check | head -n 1)
-  case $out in
-    ok) ok ;;
-    missing) fail "a change in prisma/schema.prisma has no migration: ask me to make one with /stoda:db-model" ;;
-    no-migrations) fail "prisma/migrations is missing: ask $admin" ;;
-    not-running) fail "the app isn't running: start it with /stoda:start, then check again" ;;
-    env-unreadable) fail "Docker can't read .env: fix it with /stoda:add-secret" ;;
-    "error docker-unavailable") fail "OrbStack isn't running: open it, then check again" ;;
-    *) fail "the migration check couldn't run: /stoda:restart, then run the check again; if it still fails, ask $admin" ;;
+fi
+compose=$(first_file docker-compose.yml docker-compose.yaml compose.yml compose.yaml || true)
+if [[ -n "$compose" ]]; then
+  row warn compose "Aegis doesn't use $compose: its services (a cache, a queue, a database) don't exist when Stoda deploys, which supplies only a PostgreSQL database. Fix: nothing, unless the app needs another service"
+fi
+if first_file app.json >/dev/null; then
+  row warn app-json "Aegis doesn't read app.json; the app's name and settings come from package.json. Fix: nothing, it can stay or go"
+fi
+
+# -1, 0 or 1: version $1 against version $2 (both M.m.p).
+vcmp() {
+  local -a a b
+  local i
+  IFS=. read -ra a <<< "$1"
+  IFS=. read -ra b <<< "$2"
+  for i in 0 1 2; do
+    if (( a[i] < b[i] )); then echo -1; return; fi
+    if (( a[i] > b[i] )); then echo 1; return; fi
+  done
+  echo 0
+}
+
+# The primitive comparators ("<op> M.m.p", one per line) of one npm range token; `bad` for one it can't read.
+expand_comparator() {
+  local t=$1 op='' M m p parts=3
+  case "$t" in
+    "" | "*" | x | X) return 0 ;;
+    ">="*) op=">="; t=${t#>=} ;;
+    "<="*) op="<="; t=${t#<=} ;;
+    ">"*) op=">"; t=${t#>} ;;
+    "<"*) op="<"; t=${t#<} ;;
+    "^"*) op="^"; t=${t#^} ;;
+    "~"*) op="~"; t=${t#\~} ;;
+    "="*) op="="; t=${t#=} ;;
+  esac
+  IFS=. read -r M m p <<< "$t"
+  if [[ "$M" == x || "$M" == X || "$M" == "*" ]]; then return 0; fi
+  [[ "$M" =~ ^[0-9]{1,4}$ ]] || { echo bad; return 0; }
+  if [[ -z "$m" || "$m" == x || "$m" == X || "$m" == "*" ]]; then parts=1; m=0; p=0
+  elif [[ -z "$p" || "$p" == x || "$p" == X || "$p" == "*" ]]; then parts=2; p=0; fi
+  [[ "$m" =~ ^[0-9]{1,4}$ && "$p" =~ ^[0-9]{1,4}$ ]] || { echo bad; return 0; }
+  case "$op" in
+    "" | "=")
+      if (( parts == 1 )); then printf '>= %s.0.0\n< %s.0.0\n' "$M" "$((M + 1))"
+      elif (( parts == 2 )); then printf '>= %s.%s.0\n< %s.%s.0\n' "$M" "$m" "$M" "$((m + 1))"
+      else echo "= $M.$m.$p"; fi ;;
+    "^")
+      echo ">= $M.$m.$p"
+      if (( M > 0 || parts == 1 )); then echo "< $((M + 1)).0.0"; else echo "< 0.$((m + 1)).0"; fi ;;
+    "~")
+      echo ">= $M.$m.$p"
+      if (( parts == 1 )); then echo "< $((M + 1)).0.0"; else echo "< $M.$((m + 1)).0"; fi ;;
+    ">=") echo ">= $M.$m.$p" ;;
+    "<") echo "< $M.$m.$p" ;;
+    ">")
+      if (( parts == 1 )); then echo ">= $((M + 1)).0.0"
+      elif (( parts == 2 )); then echo ">= $M.$((m + 1)).0"
+      else echo "> $M.$m.$p"; fi ;;
+    "<=")
+      if (( parts == 1 )); then echo "< $((M + 1)).0.0"
+      elif (( parts == 2 )); then echo "< $M.$((m + 1)).0"
+      else echo "<= $M.$m.$p"; fi ;;
   esac
 }
 
-failed=()
-for current in "${selected[@]}"; do
-  case $current in
-    1) check_1 ;; 2) check_2 ;; 3) check_3 ;; 4) check_4 ;; 5) check_5 ;; 6) check_6 ;; 7) check_7 ;;
-    8) check_8 ;; 9) check_9 ;; 10) check_10 ;; 11) check_11 ;; 12) check_12 ;; 13) check_13 ;; 14) check_14 ;;
+# Whether npm range $1 admits some Node 22 version: yes, no or unknown. Reads ||, hyphen ranges, ^ ~ >= > <= < =, the
+# x and * wildcards and partial versions, by trying the versions where the answer can change: 22.0.0, 22.999.999 and,
+# for every 22.x version the range names, it, its next patch and its next minor.
+node22_ok() {
+  local range=$1 alt c v cmp op lim ok cands="22.0.0 22.999.999" minor patch
+  local -a tokens
+  range=$(printf '%s' "$range" | sed -E 's/(>=|<=|>|<|=|\^|~)[[:space:]]+/\1/g; s/(^|[[:space:]=<>^~])v([0-9])/\1\2/g')
+  [[ "$range" =~ ^[0-9xX*.\ \<\>=^~\|-]*$ ]] || { echo unknown; return; }
+  for v in $(printf '%s\n' "$range" | grep -oE '(^|[^0-9.])22(\.[0-9]+){0,2}' | grep -oE '22(\.[0-9]+){0,2}' || true); do
+    IFS=. read -r _ minor patch <<< "$v"
+    minor=${minor:-0}
+    patch=${patch:-0}
+    cands+=" 22.$minor.$patch 22.$minor.$((patch + 1)) 22.$((minor + 1)).0"
+  done
+  while IFS= read -r alt; do
+    alt=$(printf '%s' "$alt" | sed -E 's/([0-9xX*.]+)[[:space:]]+-[[:space:]]+([0-9xX*.]+)/>=\1 <=\2/')
+    cmp=
+    # Split on spaces without expanding `*` as a file pattern.
+    read -ra tokens <<< "$alt"
+    for c in ${tokens[@]+"${tokens[@]}"}; do cmp+=$(expand_comparator "$c")$'\n'; done
+    [[ "$cmp" != *bad* ]] || { echo unknown; return; }
+    for v in $cands; do
+      ok=1
+      while read -r op lim; do
+        [[ -n "$op" ]] || continue
+        c=$(vcmp "$v" "$lim")
+        case "$op" in
+          ">=") (( c >= 0 )) || ok= ;;
+          ">") (( c > 0 )) || ok= ;;
+          "<=") (( c <= 0 )) || ok= ;;
+          "<") (( c < 0 )) || ok= ;;
+          "=") (( c == 0 )) || ok= ;;
+        esac
+      done <<< "$cmp"
+      if [[ -n "$ok" ]]; then echo yes; return; fi
+    done
+  done <<< "${range//||/$'\n'}"
+  echo no
+}
+
+engines=$(jq -r '(.engines // {}) | if type == "object" then ((.node // "") | strings) else "" end' package.json 2>/dev/null || true)
+if [[ -n "$engines" ]]; then
+  case "$(node22_ok "$engines")" in
+    no) row warn engines "package.json's engines.node (\"$engines\") rules out Node 22, which Aegis runs the app on. Fix: allow 22, for example \">=20\"" ;;
+    unknown) row warn engines "package.json's engines.node (\"$(shown "$engines")\") can't be read; Aegis runs the app on Node 22. Fix: write it as a plain range such as \">=20\"" ;;
   esac
+fi
+
+others=
+for f in yarn.lock pnpm-lock.yaml bun.lockb bun.lock; do
+  if [[ -e "$f" ]]; then others+="${others:+, }$f"; fi
 done
-
-if (( ${#failed[@]} == 0 )); then echo "result passed"; else echo "result failed ${failed[*]}"; fi
-
-# A full run replaces the record; a partial one updates the failed list of an earlier full run's record.
-now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-ran=$(joined ' ' "$(printf '%s\n' "${selected[@]}")")
-new_failed=${failed[*]-}
-if (( $# == 0 )); then
-  record=$(jq -cn --arg at "$now" --arg failed "$new_failed" '
-    ($failed | split(" ") | map(select(. != "") | tonumber)) as $f | {at: $at, passed: ($f == []), failed: $f}')
-  "$scripts/app-state.sh" set-json deploy_check "$record" >/dev/null
-elif [[ -f .stoda/state.json ]] && record=$(jq -ce --arg now "$now" --arg ran "$ran" --arg failed "$new_failed" '
-    .deploy_check | select(type == "object" and (.at | type) == "string" and (.failed | type) == "array")
-    | ($ran | split(" ") | map(tonumber)) as $ran
-    | ($failed | split(" ") | map(select(. != "") | tonumber)) as $new
-    | .failed = ((.failed | map(select(type == "number")) - $ran) + $new | unique)
-    | .passed = (.passed == true and .failed == []) | .rows_at = $now' < .stoda/state.json); then
-  "$scripts/app-state.sh" set-json deploy_check "$record" >/dev/null
+if [[ -n "$others" ]]; then
+  row warn lockfile "Aegis runs npm install, which ignores $others, so the deployed app can get other package versions than this computer. Fix: switch to npm and keep a package-lock.json"
 fi
-exit 0
+if jq -e 'has("workspaces")' package.json >/dev/null 2>&1; then
+  row warn workspaces "package.json declares workspaces: Aegis builds only the top folder's package.json (npm install, npm run build), so packages in other folders may not build. Fix: make the top folder the whole app"
+fi
+
+# ---- viewer ----------------------------------------------------------------------------------------------------
+# Aegis signs every visitor in and passes their email to the app as X-Stoda-Viewer-Email, and as
+# Cf-Access-Authenticated-User-Email for an app moved from its own Cloudflare Access stack (server-entrypoint.mjs).
+# The files under the app's folder whose text matches extended regex $1, any letter case, build output, installed
+# packages and docs left out; one per line.
+source_files() {
+  grep -rIil --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next --exclude-dir=.svelte-kit \
+    --exclude-dir=dist --exclude-dir=build --exclude-dir=out --exclude-dir=.stoda --exclude-dir=.claude \
+    --exclude='*.md' --exclude=package-lock.json -E "$1" . 2>/dev/null || true
+}
+reads=$(source_files 'x-stoda-viewer-email|cf-access-authenticated-user-email')
+reads=${reads%%$'\n'*}
+reads=${reads#./}
+if [[ -n "$reads" ]]; then
+  row pass viewer "The app reads the signed-in viewer's email from the header Stoda sets ($(shown "$reads"))"
+else
+  signin=
+  for d in next-auth @auth/core @auth/nextjs @auth/sveltekit lucia better-auth passport @clerk/nextjs bcrypt bcryptjs argon2; do
+    if declares "$d"; then signin=$d; break; fi
+  done
+  if [[ -z "$signin" && -n "$(source_files "type=[\"'{]*password")" ]]; then signin="a password field"; fi
+  if [[ -n "$signin" ]]; then
+    row warn viewer "The app has its own sign-in ($signin) and doesn't read X-Stoda-Viewer-Email: Stoda already signs visitors in, so they would sign in twice. Fix: take the viewer's email from the X-Stoda-Viewer-Email header instead"
+  else
+    row pass viewer "The app doesn't read who is signed in (X-Stoda-Viewer-Email): fine unless it needs to know the viewer"
+  fi
+fi
+
+# ---- HOOK: optional later row "builds in a clean container" (not implemented) ----------------------------------
+# A later `build` row would run Aegis's customer step (npm install, the framework config, npm run build,
+# detect_build_output) in a throwaway container with no secrets and no network writes, and replace the output row's
+# pre-build prediction with the real OUTPUT_TYPE. It would be opt-in (an argument), since it needs Docker and minutes.
+# Add it here, before the summary, as `row <pass|fail> build <text>`.
+
+echo "result $worst"
+[[ "$worst" != fail ]]

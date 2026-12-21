@@ -11,7 +11,6 @@
 #   not-listed <path>         not a file the listing shows
 # Exits 0, or 2 for a usage error. Outside an app folder it prints the app probe's lines and exits 6, moving nothing.
 #
-# In a template app (ADR-035 Story 8) it calls no require_app: a nested repository gets the probe's lines and exit 6.
 # The app's container can write the app's folder, so a link it planted between a check here and a move could make
 # this computer move a file outside the app. While the app's container runs, the moves happen inside it, where a link
 # can only lead to the container's own files, and each path is checked again there; while it is stopped nothing else
@@ -29,14 +28,7 @@ export LC_ALL=C
 source "$scripts/prototype-lib.sh"
 
 (( $# >= 1 )) || { echo "usage: prototype-move.sh <path>..." >&2; exit 2; }
-if [[ -n "$stoda_template_root" ]]; then
-  if [[ -n "$stoda_nested_repo" ]]; then
-    "$scripts/app-probe.sh" --template
-    exit 6
-  fi
-else
-  require_app
-fi
+require_app
 pl_git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "error git"; echo "Next: /stoda:doctor"; exit 0; }
 
 paths=()
@@ -100,10 +92,10 @@ fi
 
 for path in ${done_already[@]+"${done_already[@]}"}; do echo "already $(printable "$path")"; done
 
-# A template app whose container runs: every move happens in the container, one line per path back (ok, exists or
-# blocked), in order.
+# While the app's container runs, every move happens in the container, one line per path back (ok, exists or blocked),
+# in order.
 state=stopped
-if [[ -n "$stoda_template_root" && ${#todo[@]} -gt 0 ]]; then
+if (( ${#todo[@]} > 0 )); then
   state=$(pl_dev_state)
   if [[ "$state" == unknown ]]; then pl_docker_unknown; fi
 fi

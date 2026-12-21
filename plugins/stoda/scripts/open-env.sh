@@ -2,7 +2,7 @@
 # Opens this folder's .env in TextEdit and nothing else, so the user pastes a secret there instead of into
 # the chat. Prints `opened`, or `not-macos` and what to do instead. A .env that is a symbolic link, or a hard link (a link count above 1), is refused (exit 7,
 # `refused link`, a line to relay and a Next: line) and nothing opens: the paste would land in the link's target, which
-# in a template app the container could make a file Git saves. Both kinds of app refuse it.
+# the app's container could make a file Git saves.
 set -euo pipefail
 # shellcheck source=app-root.sh source-path=SCRIPTDIR
 source "${BASH_SOURCE[0]%/*}/app-root.sh"

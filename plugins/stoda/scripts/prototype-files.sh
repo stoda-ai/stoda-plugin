@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # The prototype files a user dragged into the app: git's untracked, non-ignored files, in the whole app or under
 # [folder]; never a tracked file. Left out entirely: dotfiles and dot folders, symlinks (and anything under one),
-# and the app's own folders (prototype-lib.sh's app_owned: in a template app app/, lib/, components/, prisma/,
-# public/, prototype/, scripts/ and node_modules/). Works in an old-template app and in a template app, where git runs
-# as `git -C <root>` (ADR-035 Story 8).
+# and the app's own folders (prototype-lib.sh's app_owned: app/, pages/, src/, lib/, components/, prisma/, public/,
+# static/, prototype/, scripts/, node_modules/, build/ and dist/, in any letter case). Runs from the app's top folder.
 # Prints `none` when there is nothing; otherwise a fenced block of at most 50 file and excluded lines:
 #   file <mime type> <bytes> <path>
 #   excluded <path> (<kind>)    a zip, a name to rename, an unreadable file, a folder with its own .git, or one

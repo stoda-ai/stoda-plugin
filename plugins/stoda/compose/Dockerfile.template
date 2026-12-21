@@ -1,4 +1,4 @@
-# The image a template app (ADR-035) runs in on the builder's computer. template-compose.sh tags it with the first 12
+# The image every app (ADR-035) runs in on the builder's computer. app-run.sh tags it with the first 12
 # hex digits of this file's SHA-256, so a plugin update that moves a pin builds a new image on the next start.
 # The base is the digest Aegis's runtime base pins (aegis docker/bases/node22/Dockerfile), so Node and Debian match
 # what the deployed app runs on. libssl3 is what that base adds for Prisma's engines. npm is the npm Aegis's builder

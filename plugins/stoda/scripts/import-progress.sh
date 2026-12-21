@@ -8,10 +8,9 @@
 #                     unit that fails validation is dropped, since the file is writable by anything in the app)
 #   clear             forgets the import; prints `cleared`
 # Exits 2 for a usage error or an invalid unit.
-# In a template app (ADR-035 Story 8) it runs from the root, with no require_app: .stoda/ must be a real folder in the
-# app's own folder, the record is read only when it is a plain file with one link, and it is written as a new file
-# made by mktemp in .stoda/ and renamed into place. With a nested repository, start, done and clear print the probe's
-# lines and exit 6, and pending prints none.
+# It runs from the app's top folder. The app's container can write the app's folder, so .stoda/ must be a real folder
+# in it, the record is read only when it is a plain file with one link, and it is written as a new file made by mktemp
+# in .stoda/ and renamed into place.
 # Usage: import-progress.sh start <unit>... | done <unit> | pending | clear
 set -euo pipefail
 # shellcheck source=app-root.sh source-path=SCRIPTDIR
@@ -26,43 +25,27 @@ valid() {
   case "/${1#*=}/" in */../* | */./*) return 1 ;; esac
 }
 
-scripts=${BASH_SOURCE[0]%/*}
-
 # Is .stoda/ a real folder inside the app (no link), so a write there stays in the app?
 stoda_dir_ok() {
   [[ ! -L .stoda && -d .stoda && "$(cd .stoda && pwd -P)" == "$(pwd -P)/.stoda" ]]
 }
 
 pending() {
-  [[ -f "$file" ]] || return 0
-  if [[ -n "$stoda_template_root" ]]; then
-    [[ ! -L "$file" ]] || return 0
-    [[ -z "$stoda_nested_repo" ]] && stoda_dir_ok || return 0
-    [[ "$(find "$file" -prune -links 1 2>/dev/null)" == "$file" ]] || return 0
-  fi
+  [[ -f "$file" && ! -L "$file" ]] || return 0
+  stoda_dir_ok || return 0
+  [[ "$(find "$file" -prune -links 1 2>/dev/null)" == "$file" ]] || return 0
   jq -r 'if type == "object" and (.pending | type) == "array" then .pending[] | strings else empty end' \
     "$file" 2>/dev/null || true
 }
 
 write() {
   local tmp
-  mkdir -p .stoda
-  if [[ -n "$stoda_template_root" ]]; then
-    stoda_dir_ok || { echo "error .stoda is not a folder in your app's folder; not writing" >&2; exit 1; }
-    tmp=$(mktemp .stoda/import.json.XXXXXX)
-    printf '%s\n' "$@" | jq -R . | jq -s '{pending: .}' > "$tmp"
-    mv -f "$tmp" "$file"
-    return
-  fi
-  printf '%s\n' "$@" | jq -R . | jq -s '{pending: .}' > "$file.tmp"
-  mv -f "$file.tmp" "$file"
+  [[ -L .stoda ]] || mkdir -p .stoda
+  stoda_dir_ok || { echo "error .stoda is not a folder in your app's folder; not writing" >&2; exit 1; }
+  tmp=$(mktemp .stoda/import.json.XXXXXX)
+  printf '%s\n' "$@" | jq -R . | jq -s '{pending: .}' > "$tmp"
+  mv -f "$tmp" "$file"
 }
-
-# A template app with a nested repository: nothing acts until it is gone (ADR-035 Decision 1).
-if [[ -n "$stoda_template_root" && -n "$stoda_nested_repo" && "${1:-}" != pending ]]; then
-  "$scripts/app-probe.sh" --template
-  exit 6
-fi
 
 case "${1:-}" in
   start)

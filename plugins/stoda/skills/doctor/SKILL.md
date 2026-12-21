@@ -38,12 +38,18 @@ after fixing something, run `${CLAUDE_PLUGIN_ROOT}/scripts/doctor-state.sh` once
 1. **Setup.** Read `setup <stage> <status> <detail>` for defaults, platform, git, gh, jq, curl, runtime, auth and
    identity. Any `todo`/`blocked` stage means `/stoda:setup`; `runtime ok <runtime>` means the runtime is ready.
    There are no numbered setup stages, `first` or `restart` fields.
-2. **This folder.** `probe template` is an app made from the Stoda template: `containers` and `health` describe the plugin's own container and its `/`, and `/stoda:start`, `/stoda:stop`, `/stoda:restart`, `/stoda:save`, `/stoda:ship`, `/stoda:add-page` and `/stoda:setup` work there; any other command says it doesn't work there yet. `probe nested-repo` means a separate Git repository sits inside the app's folder: Next is to remove that folder's `.git`, then run the command again.
-   If `probe no-app`, open an existing app folder (on WSL, from the Ubuntu terminal), or use `/stoda:new-app <name>` for a new app.
+2. **This folder.** `probe app` is a Stoda app: a Git repository with a `package.json` in its top folder and a GitHub
+   remote. Every command works the same for every app, however it was made: `containers` and `health` describe
+   Stoda's own container and the app's health path, `/`, for every app.
+   `probe no-app no-repository`: open an existing app folder (on WSL, from the Ubuntu terminal), or use
+   `/stoda:new-app <name>` for a new app. `probe no-app no-package-json`: Stoda builds an app from the `package.json`
+   in the repository's top folder, so an app in a subfolder, or one that isn't a Node.js app, isn't supported.
+   `probe no-app bad-package-json`: ask me to fix `package.json`. `probe no-app no-github-remote`: the repository
+   isn't linked to GitHub.
    Inside the app, `containers stopped` or failed health means `/stoda:start`; an unavailable runtime
    means `/stoda:setup`. For `health other-program`, explain the port conflict and use `/stoda:start`.
-   When containers and health are good, report the actual app port, then use `/stoda:build` or `/stoda:save` as
-   appropriate.
+   When containers and health are good, report the actual app port, then give `/stoda:build` or `/stoda:ship` as
+   the `Next:` line, as appropriate; never run either yourself.
    A successful local boot does not prove the app's data or integrations are configured.
 3. **What the user says.** Match `$ARGUMENTS`, and the snapshot, against this table. A row matches on the user's
    words or on its snapshot evidence. The first row that matches the user's words picks the `Next:` line; with
@@ -57,18 +63,15 @@ after fixing something, run `${CLAUDE_PLUGIN_ROOT}/scripts/doctor-state.sh` once
    | the link doesn't load, "site can't be reached", localhost won't open | wrong port, or still starting | with `probe no-app`: the app's folder isn't open, so first open it (as the "no `/stoda:` commands" row says) or, with no app anywhere, `/stoda:new-app`; never `/stoda:start` or `/stoda:status` outside an app folder. In the app folder: `/stoda:start` when <runtime> isn't running, `containers stopped` or `health other-program` (another program has the app's port; start moves the app to a free one); otherwise `/stoda:status`. Give the app's address, `http://localhost:<app-port>`, and say when the user's link has another port |
    | `remote template <slug>` | this folder is a copy of the shared template, not the user's own app | `/stoda:new-app`; to bring work across from here, ask <Admin> in <Channel> |
    | push or save refused: "permission denied", "403", "denied to" | with `remote template`: the same as the row above. With `remote app`: no access to that repo | `/stoda:new-app` with `remote template`; otherwise "ask <Admin> in <Channel> to give you access to <slug>" |
-   | `probe app <v>` or `probe outdated …` with `git no-repo` | a loose copy of an app, not linked to Git at all | `/stoda:new-app` |
-   | `probe app <v>` or `probe outdated …` with `remote none` | the app isn't linked to a GitHub repo, so `/stoda:save` can't work yet | "ask <Admin> in <Channel> to connect this folder to its GitHub repo" |
+   | `probe no-app no-repository` with `git no-repo` while the folder has the app's files | a loose copy of an app, not linked to Git at all | `/stoda:new-app` |
+   | `probe no-app no-github-remote` | the app isn't linked to a GitHub repo, so `/stoda:ship` can't work yet | "ask <Admin> in <Channel> to connect this folder to its GitHub repo" |
    | `remote other <slug>` or `remote other unknown` | the folder is linked to a repo that isn't one of your apps | "ask <Admin> in <Channel> to look at this folder's GitHub link" |
-   | `containers no-compose` | the app folder is missing its docker-compose.yml, which runs the app | "ask <Admin> in <Channel>: the app folder has no docker-compose.yml" |
    | "Please tell me who you are", "Author identity unknown"; `setup identity todo` | Git doesn't know the name and email for saves | `/stoda:setup` |
    | "Module not found", "Cannot find module" | a package isn't installed yet | `/stoda:restart` (keeps your data) |
    | spinning for 20 minutes, "usage limit", "taking forever" | the model choice: Opus for the first build, Sonnet after; switching mid-build starts it over | advice only: "let this build finish on the model it started with; use Sonnet for small changes after it" |
    | "pull my artifact", "get my prototype from Claude" | Claude Code can't open your claude.ai chats | download the artifact's files, drag them into the app folder in Finder, then `/stoda:import-prototype` |
-   | `setup jq todo missing`, or `probe error jq not found` | jq, a helper tool, isn't installed | `/stoda:setup` |
-   | `probe error <reason>`, any other reason | Stoda itself hit a problem | "tell <Admin> in <Channel>, with this reply" |
-   | `probe outdated <have> <need>` | the app is older than the commands need, and the plugin no longer updates older apps | "ask <Admin> in <Channel> for help" |
-   | `containers env-unreadable` | the settings file (.env) has a line Docker can't read | `/stoda:add-secret` |
+   | `setup jq todo missing`, `probe error jq` or `probe error git` | a helper tool isn't installed | `/stoda:setup` |
+   | `probe error <what>`, anything else | Stoda itself hit a problem | "tell <Admin> in <Channel>, with this reply" |
    | `containers error docker-unavailable` | <runtime> stopped answering | `/stoda:start` |
 
 4. **When they disagree.** If the user's words and the snapshot say opposite things about the same fact (they say

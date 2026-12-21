@@ -1,6 +1,5 @@
-# Sourced by env-has-value.sh, env-inventory.sh, secret-names.sh, open-env.sh and template-env.sh: the one reader of .env lines, of the names
-# .env.example declares and of the dev service's literal settings in docker-compose.yml. Values flow only between these functions and awk, never to
-# output. Expects LC_ALL=C.
+# Sourced by env-has-value.sh, open-env.sh, app-env.sh and save-lib.sh: the one reader of .env lines and of the names
+# .env.example declares. Values flow only between these functions and awk, never to output. Expects LC_ALL=C.
 # shellcheck shell=bash
 
 # Prints awk function definitions, prepended to a program. dotenv_line(s) returns 1 when line s starts an entry that
@@ -67,38 +66,10 @@ example_names() {
   ' < .env.example
 }
 
-# Prints "NAME<tab>value" for each name docker-compose.yml's dev service sets to a literal, non-blank value (no `$`)
-# under `environment:`, in either YAML form. For a caller's comparisons only; never print its output.
-compose_env() {
-  [[ -f docker-compose.yml ]] || return 0
-  awk '
-    function indent(s) { match(s, /^ */); return RLENGTH }
-    {
-      sub(/\r$/, "")
-      if ($0 ~ /^[ \t]*(#|$)/) next
-      ind = indent($0); t = substr($0, ind + 1)
-      if (ind == 0) { services = (t ~ /^services:/); svc = -1; dev = 0; env = 0; next }
-      if (!services) next
-      if (svc < 0) svc = ind
-      if (ind == svc) { dev = (t ~ /^dev:[ \t]*$/); env = 0; next }
-      if (!dev) next
-      if (env && ind <= envind) env = 0
-      if (!env) { if (t ~ /^environment:[ \t]*$/) { env = 1; envind = ind }; next }
-      if (t ~ /^-[ \t]*/) { sub(/^-[ \t]*/, "", t); split_at = index(t, "=") } else split_at = index(t, ":")
-      if (!split_at) next
-      key = substr(t, 1, split_at - 1); value = substr(t, split_at + 1)
-      gsub(/^[ \t"\047]+|[ \t"\047]+$/, "", key)
-      sub(/[ \t]+#.*$/, "", value); gsub(/^[ \t"\047]+|[ \t"\047]+$/, "", value)
-      # An interpolation takes its value from somewhere else, maybe the unset .env line itself.
-      if (key ~ /^[A-Z_][A-Z0-9_]*$/ && value != "" && index(value, "$") == 0) print key "\t" value
-    }
-  ' < docker-compose.yml
-}
-
 # Exits 0 when ./.env is a regular file with exactly one link, 1 when it is a symbolic link or shares its inode with
 # another name (a hard link), 2 when it is missing, 3 when it is anything else. Reads no content: lstat only, through
-# perl, so the same check runs with BSD and GNU userlands. In a template app the container can write the folder, and
-# either kind of link would send a paste or a write to a file Git saves, or outside the app (ADR-035 Decision 9).
+# perl, so the same check runs with BSD and GNU userlands. The app's container can write the folder, and either kind
+# of link would send a paste or a write to a file Git saves, or outside the app.
 env_file_state() {
   perl -e 'my @s = lstat ".env" or exit 2; exit 1 if -l _; exit 3 unless -f _; exit($s[3] == 1 ? 0 : 1)'
 }
@@ -110,14 +81,14 @@ env_read_nofollow() {
     exit 7 unless -f _ && $s[3] == 1; local $/; my $c = <$f>; print $c if defined $c'
 }
 
-# Appends the line "$1=" to ./.env through one descriptor opened without following a link, after checking on that
-# descriptor that it is a regular file with one link (exit 7 when not, writing nothing). Starts a new line first when
-# the file doesn't end with one. The file's mode is left as it is.
+# Appends the line "$1=" to ./.env (or to file $2) through one descriptor opened without following a link, after
+# checking on that descriptor that it is a regular file with one link (exit 7 when not, writing nothing). Starts a new
+# line first when the file doesn't end with one. The file's mode is left as it is.
 env_append_nofollow() {
-  perl -e 'use Fcntl qw(:DEFAULT :seek); my $n = shift;
-    sysopen(my $f, ".env", O_RDWR | O_APPEND | O_NOFOLLOW) or exit 7; my @s = stat $f;
+  perl -e 'use Fcntl qw(:DEFAULT :seek); my $n = shift; my $p = shift;
+    sysopen(my $f, $p, O_RDWR | O_APPEND | O_NOFOLLOW) or exit 7; my @s = stat $f;
     exit 7 unless -f _ && $s[3] == 1;
     my $nl = "";
     if ($s[7] > 0) { sysseek($f, -1, SEEK_END) or exit 1; my $c = ""; sysread($f, $c, 1); $nl = "\n" if $c ne "\n" }
-    defined syswrite($f, $nl . $n . "=\n") or exit 1' "$1"
+    defined syswrite($f, $nl . $n . "=\n") or exit 1' "$1" "${2:-.env}"
 }

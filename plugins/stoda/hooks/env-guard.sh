@@ -18,7 +18,7 @@ root=${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 path=${root//\\/\\\\}
 path=${path//\"/\\\"}
 path=$(printf '%s' "$path" | tr -d '\000-\037')
-reason='That file holds the app'"'"'s secret keys, which you must never read, print, search or edit, and nothing in it may enter the chat. The app'"'"'s .env is created by /stoda:start, so never create or copy it yourself. To add a key, use /stoda:add-secret. To check whether one key is set, run '"'$path/scripts/env-has-value.sh'"' NAME (it prints set, empty or invalid, never the value); for every key the code reads, '"'$path/scripts/env-inventory.sh'"'. .env.example is allowed. To search the code, leave .env files out (a glob or --include such as *.ts).'
+reason='That file holds the app'"'"'s secret keys, which you must never read, print, search or edit, and nothing in it may enter the chat. The app'"'"'s .env is created by /stoda:start, so never create or copy it yourself. To add a key, use /stoda:add-secret. To check whether one key is set, run '"'$path/scripts/env-has-value.sh'"' NAME (it prints set, empty or invalid, never the value). .env.example is allowed. To search the code, leave .env files out (a glob or --include such as *.ts).'
 
 deny() {
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' \

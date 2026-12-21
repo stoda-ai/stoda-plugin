@@ -7,9 +7,9 @@
 #   invalid  (exit 2) a quote that never closes, a double quote that closes on a later line, or a `$` outside
 #                     single quotes, which Docker Compose would read as a variable. A single-quoted value that runs
 #                     over several lines (a PEM key, a JSON blob) is read by Compose as written, so it can be set
-#   refused link (exit 4) .env is a symbolic link, or a hard link (a link count above 1): nothing is read, and a line to relay and a Next: line follow. In a
-#                     template app the container can write the folder, so a planted link could point the check, and
-#                     the builder's paste through open-env.sh, at a file Git saves. Both kinds of app refuse it
+#   refused link (exit 4) .env is a symbolic link, or a hard link (a link count above 1): nothing is read, and a line to relay and a Next: line follow. The
+#                     app's container can write the folder, so a planted link could point the check, and the
+#                     builder's paste through open-env.sh, at a file Git saves
 # Reads .env with env-lib.sh's dotenv_line. The last line that sets NAME wins, as in Docker Compose.
 # Usage: env-has-value.sh NAME
 set -euo pipefail

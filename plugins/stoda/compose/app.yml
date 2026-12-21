@@ -1,0 +1,109 @@
+# Any app's local loop (experiment/one-harness). Only app-run.sh runs it, from this folder, with --env-file /dev/null
+# and every variable below exported by the script: Docker reads nothing from the app's folder.
+#   net  owns the network namespace, runs the local viewer proxy and publishes it on 127.0.0.1 only
+#   init gives the named volumes to the builder's user and group, once per start
+#   dev  runs, as the builder, in net's namespace: npm install, the Prisma compatibility step, the app's stoda:boot
+#        when it declares one, then npm run dev. It names no framework: the proxy finds the port the dev server
+#        listens on.
+# Compatibility step: when the app has a Prisma schema and Prisma's CLI is installed, `prisma generate` runs before the
+# boot step. A failed step 2 to 4 (prisma generate, postbuild, stoda:boot) prints its own `stoda: <step> failed` line
+# and leaves /tmp/stoda-<generate|postbuild|boot>-failed, which app-run.sh wait reports with the step's last lines. The Stoda template's dev script is `next dev` and its generated client
+# is git-ignored, so without this step an app made from the template answers 500. The proper fix is a `predev` script in the
+# template; this step goes when the template has one.
+# Boot step: a failed stoda:boot prints "stoda: boot failed" and the dev server starts anyway, unless
+# STODA_BOOT_STRICT=1 (exit 43, as a deploy stops). Client apps' stoda:boot runs a seed file that exists only after a
+# production build, so a strict local boot would stop most existing apps from starting.
+# The proxy does locally what Aegis's server-entrypoint.mjs does in production: it strips inbound X-Stoda-Viewer-*
+# headers and sets them for the local viewer, so an app reads the same header in both places.
+name: ${STODA_PROJECT:?}
+
+x-image: &image
+  image: ${STODA_IMAGE:?}
+  pull_policy: never
+
+services:
+  net:
+    image: ${STODA_IMAGE:?}
+    build:
+      context: .
+      dockerfile: Dockerfile.template
+    init: true
+    user: "65534:65534"
+    read_only: true
+    environment:
+      STODA_VIEWER_EMAIL: ${STODA_VIEWER_EMAIL-}
+      STODA_VIEWER_CF_COPY: ${STODA_VIEWER_CF_COPY-1}
+    command: ["node", "/opt/stoda/viewer-proxy.mjs"]
+    volumes:
+      - { type: bind, source: "${STODA_COMPOSE_DIR:?}/viewer-proxy.mjs", target: /opt/stoda/viewer-proxy.mjs, read_only: true }
+    ports:
+      - "127.0.0.1:${STODA_APP_PORT:?}:3999"
+
+  init:
+    <<: *image
+    user: "0:0"
+    network_mode: none
+    command: ["chown", "${STODA_UID:?}:${STODA_GID:?}", "/app/node_modules", "/stoda-cache"]
+    volumes:
+      - node_modules:/app/node_modules
+      - cache:/stoda-cache
+
+  dev:
+    <<: *image
+    network_mode: service:net
+    user: "${STODA_UID:?}:${STODA_GID:?}"
+    working_dir: /app
+    environment:
+      HOME: /tmp
+      npm_config_cache: /tmp/.npm
+      npm_config_update_notifier: "false"
+      NEXT_TELEMETRY_DISABLED: "1"
+      # What Aegis's runtime sets (docker/build/Dockerfile): the port, and the bind address under both names.
+      PORT: "3000"
+      HOST: 0.0.0.0
+      HOSTNAME: 0.0.0.0
+      # File changes do not reach a container through a Mac's shared folder as events.
+      WATCHPACK_POLLING: "true"
+      CHOKIDAR_USEPOLLING: "true"
+      STODA_BOOT: ${STODA_BOOT-}
+      STODA_BOOT_STRICT: ${STODA_BOOT_STRICT-0}
+    depends_on:
+      net:
+        condition: service_started
+      init:
+        condition: service_completed_successfully
+    command:
+      - sh
+      - -c
+      - >-
+        rm -f /tmp/stoda-ready /tmp/stoda-generate-failed /tmp/stoda-postbuild-failed /tmp/stoda-boot-failed;
+        echo "stoda: installing packages";
+        npm install --no-audit --no-fund || exit 41;
+        echo "stoda: install done";
+        if { [ -f prisma/schema.prisma ] || [ -d prisma/schema ]; } && [ -x node_modules/.bin/prisma ]; then
+        echo "stoda: running prisma generate";
+        node_modules/.bin/prisma generate || { echo "stoda: prisma generate failed"; touch /tmp/stoda-generate-failed; };
+        fi;
+        if [ -n "$$STODA_BOOT" ]; then
+        if node -e 'process.exit(require("./package.json").scripts.postbuild ? 0 : 1)' 2>/dev/null; then
+        echo "stoda: running postbuild (it makes the files stoda:boot runs)";
+        npm run postbuild || { echo "stoda: postbuild failed"; touch /tmp/stoda-postbuild-failed; };
+        fi;
+        echo "stoda: running stoda:boot";
+        if npm run stoda:boot; then echo "stoda: boot done";
+        else echo "stoda: boot failed"; touch /tmp/stoda-boot-failed; [ "$$STODA_BOOT_STRICT" = 1 ] && exit 43; fi;
+        fi;
+        touch /tmp/stoda-ready;
+        echo "stoda: starting dev server";
+        exec npm run dev
+    volumes:
+      - type: bind
+        source: ${STODA_APP_DIR:?}
+        target: /app
+        bind: { create_host_path: false }
+      - node_modules:/app/node_modules
+      - cache:${STODA_CACHE_TARGET:?}
+
+volumes:
+  node_modules: {}
+  cache: {}

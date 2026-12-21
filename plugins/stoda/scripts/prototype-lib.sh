@@ -1,23 +1,17 @@
-# Sourced by prototype-files.sh, prototype-move.sh and prototype-read.sh, after app-root.sh, from the app's folder;
-# expects LC_ALL=C. Works in an old-template app and in a template app (ADR-035 Story 8), where git runs as
-# `git -C <root>` and the app's own folders are the template's.
+# Sourced by prototype-files.sh, prototype-move.sh and prototype-read.sh, after app-root.sh, from the app's top folder;
+# expects LC_ALL=C. The same for every app: nothing here depends on how the app was made.
 # shellcheck shell=bash
 # shellcheck source=save-lib.sh source-path=SCRIPTDIR
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/save-lib.sh"
 
 # Untracked files in the app's own folders are unsaved work, not a prototype; prototype/ holds what was already
-# imported. Every dot folder and dotfile (.git, .claude, .env, .npmrc) is left out too. A template app keeps its code
-# in app/, lib/ and components/ at the root.
-if [[ -n "${stoda_template_root:-}" ]]; then
-  app_owned='^(app|lib|components|prisma|public|prototype|scripts|node_modules)(/|$)|(^|/)\.'
-else
-  app_owned='^(src|prisma|public|prototype|scripts|node_modules)(/|$)|(^|/)\.'
-fi
+# imported. Every dot folder and dotfile (.git, .claude, .env, .npmrc) is left out too. The app's own folders are every
+# layout's: Next's app/, pages/ and src/, SvelteKit's src/ and static/, a Vite app's src/ and public/, and the folders
+# around them. Compared in lower case: on a Mac's case-insensitive disk APP/ is app/.
+app_owned='^(app|pages|src|lib|components|prisma|public|static|prototype|scripts|node_modules|build|dist)(/|$)|(^|/)\.'
 
-# git in the app: `git -C <root>` in a template app (ADR-035 Decision 1), as before in an old-template app.
-pl_git() {
-  if [[ -n "${stoda_template_root:-}" ]]; then git -C "$stoda_template_root" "$@"; else git "$@"; fi
-}
+# git in the app's top folder, where app-root.sh moved.
+pl_git() { git "$@"; }
 # A name outside this set is excluded until renamed: it lands in the model's context and in shell commands.
 safe_name='^[A-Za-z0-9._ ()/-]+$'
 
@@ -37,9 +31,7 @@ scope_folder() {
 # "<dir>/"), outside the app's own folders, with no symlink anywhere along it?
 candidate_ok() {
   local path=${1%/} prefix='' rest part owned
-  # In a template app, in any letter case: on a Mac's case-insensitive disk APP/ is app/.
-  owned=$path
-  if [[ -n "${stoda_template_root:-}" ]]; then owned=$(tr '[:upper:]' '[:lower:]' <<< "$path"); fi
+  owned=$(tr '[:upper:]' '[:lower:]' <<< "$path")
   [[ -n "$path" && ! "$owned" =~ $app_owned ]] || return 1
   rest=$path
   while [[ -n "$rest" ]]; do
@@ -84,24 +76,18 @@ excluded_kind() {
   echo "${hit%)}"
 }
 
-# --- A template app's container (ADR-035 Story 8) ---------------------------------------------------------------------
-# Work that touches files the container can rewrite runs inside the container while it runs, so a link it planted can
-# lead only to the container's own files.
+# --- The app's container -----------------------------------------------------------------------------------------------
+# The container can write the app's folder, so work that touches files it can rewrite runs inside it while it runs,
+# where a link it planted can lead only to the container's own files. Every container call goes through app-run.sh.
+pl_run=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/app-run.sh
 
-# The template app's dev container: prints `running`, `stopped` (Compose answered, and dev is not running) or
-# `unknown` (Compose could not answer, so dev may still be running). Only `stopped` lets a caller work on the host:
-# on `unknown` it refuses, because a container that runs could change a path checked earlier. template-lib.sh is
-# sourced as this file is, not inside pl_dev_state: callers run that in a subshell, and need tl_compose themselves.
-if [[ -n "${stoda_template_root:-}" ]]; then
-  # shellcheck source=template-lib.sh source-path=SCRIPTDIR
-  source "${BASH_SOURCE[0]%/*}/template-lib.sh"
-  tl_export
-fi
+# Prints `running`, `stopped` (app-run.sh answered, and dev is not running) or `unknown` (it could not answer, so dev
+# may still be running). Only `stopped` lets a caller work on this computer: on `unknown` it refuses, because a
+# container that runs could change a path checked earlier.
 pl_dev_state() {
   local out
-  if [[ -z "${stoda_template_root:-}" ]]; then echo unknown; return; fi
-  if ! out=$(tl_compose ps --status running --services 2>/dev/null); then echo unknown; return; fi
-  if grep -qx dev <<< "$out"; then echo running; else echo stopped; fi
+  out=$("$pl_run" is-running 2>/dev/null < /dev/null) || out=
+  case $out in running | stopped) echo "$out" ;; *) echo unknown ;; esac
 }
 
 # The lines a script prints, and exits 5 after, when pl_dev_state is unknown: it changes or reads nothing.
@@ -116,7 +102,7 @@ pl_docker_unknown() {
 pl_in_dev() {
   local script=$1
   shift
-  tl_compose exec -T dev sh -c "$script" sh /app "$@" < /dev/null 2>/dev/null
+  "$pl_run" exec sh -c "$script" sh /app "$@" < /dev/null 2>/dev/null
 }
 
 # In dev: each pair of arguments after the app's folder is <path> <target>. Prints per pair `ok` (moved), `exists`

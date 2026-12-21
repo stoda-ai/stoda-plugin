@@ -30,8 +30,8 @@ for tool in git gh jq curl; do
   if [[ "$tool" == git && "$git_usable" == no ]]; then echo 'git todo missing'
   elif command -v "$tool" >/dev/null; then echo "$tool ok present"; else echo "$tool todo missing"; fi
 done
-# No `docker compose` call here: in a template app this runs in the app's folder, where the plugin runs Compose only
-# on its own file (Decision 3). Both runtimes it accepts bring Compose.
+# No `docker compose` call here: in an app this runs in the app's folder, where the plugin runs Compose only on its
+# own files (Decision 3). Both runtimes it accepts bring Compose.
 want=$(stoda_runtime_by_os)
 if command -v docker >/dev/null && bounded 10 docker info >/dev/null 2>&1; then
   running=$(stoda_running_runtime)
