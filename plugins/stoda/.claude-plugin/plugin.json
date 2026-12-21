@@ -1,0 +1,8 @@
+{
+  "name": "stoda",
+  "version": "0.35.2",
+  "description": "Setup and app skills for Stoda apps: OrbStack or Docker Desktop on a Mac, Docker Desktop under WSL, deterministic setup, local lifecycle and safe saves.",
+  "author": {
+    "name": "Stoda"
+  }
+}

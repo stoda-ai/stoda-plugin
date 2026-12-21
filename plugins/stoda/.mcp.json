@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "stoda": {
+      "type": "http",
+      "url": "https://api.stoda.ai/mcp"
+    }
+  }
+}

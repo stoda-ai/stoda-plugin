@@ -1,0 +1,83 @@
+# A template app's local loop (ADR-035 Decision 3). Only template-compose.sh runs it, from this folder, with
+# --env-file /dev/null and every variable below exported by the script: Docker reads nothing from the app's folder.
+#   net  owns the network namespace and publishes the app on 127.0.0.1 only
+#   init gives the two named volumes to the builder's user and group, once per start
+#   dev  runs next dev as the builder, in net's namespace, after npm install and, when prisma/schema.prisma exists and
+#        Prisma's CLI is installed, prisma generate (an app that stopped declaring Prisma still serves /); with a
+#        DATABASE_URL (template-postgres.yml sets it) it then applies the committed migrations, before next dev serves
+#        anything. With no migrations that changes nothing. When one fails, dev exits 43 (tl_migrate_failed) and
+#        Prisma's lines follow the last "stoda: applying migrations" in its log
+# Code running in dev can write the app's folder, except the six read-only paths: the files the builder's Claude Code,
+# git or the plugin executes or loads configuration from (ADR-035 Decision 9). template-compose.sh up makes each
+# source exist first, and create_host_path: false stops Docker making a folder where a file was.
+name: ${STODA_PROJECT:?}
+
+x-image: &image
+  image: ${STODA_IMAGE:?}
+  pull_policy: never
+
+services:
+  # The one service that builds the image: Compose builds it when this tag is missing and never pulls it.
+  net:
+    image: ${STODA_IMAGE:?}
+    build:
+      context: .
+      dockerfile: Dockerfile.template
+    init: true
+    command: ["sleep", "infinity"]
+    ports:
+      - "127.0.0.1:${STODA_APP_PORT:?}:3000"
+
+  init:
+    <<: *image
+    user: "0:0"
+    network_mode: none
+    command: ["chown", "${STODA_UID:?}:${STODA_GID:?}", "/app/node_modules", "/app/.next"]
+    volumes:
+      - node_modules:/app/node_modules
+      - next:/app/.next
+
+  dev:
+    <<: *image
+    network_mode: service:net
+    user: "${STODA_UID:?}:${STODA_GID:?}"
+    working_dir: /app
+    environment:
+      HOME: /tmp
+      npm_config_cache: /tmp/.npm
+      npm_config_update_notifier: "false"
+      NEXT_TELEMETRY_DISABLED: "1"
+    depends_on:
+      net:
+        condition: service_started
+      init:
+        condition: service_completed_successfully
+    # A stopped dev keeps its /tmp, so the ready file goes first: npm and exec wait for this start's install.
+    command:
+      - sh
+      - -c
+      - >-
+        rm -f /tmp/stoda-ready &&
+        npm install --no-audit --no-fund &&
+        { [ ! -f prisma/schema.prisma ] || [ ! -e node_modules/.bin/prisma ] || node_modules/.bin/prisma generate; } &&
+        { [ -z "$${DATABASE_URL:-}" ] || [ ! -f prisma/schema.prisma ] || [ ! -e node_modules/.bin/prisma ] ||
+        { echo "stoda: applying migrations" && node_modules/.bin/prisma migrate deploy; } || exit 43; } &&
+        touch /tmp/stoda-ready &&
+        exec node_modules/.bin/next dev -H 0.0.0.0 -p 3000
+    volumes:
+      - type: bind
+        source: ${STODA_APP_DIR:?}
+        target: /app
+        bind: { create_host_path: false }
+      - node_modules:/app/node_modules
+      - next:/app/.next
+      - { type: bind, source: "${STODA_APP_DIR:?}/.git", target: /app/.git, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: "${STODA_APP_DIR:?}/.claude", target: /app/.claude, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: "${STODA_APP_DIR:?}/.stoda", target: /app/.stoda, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: "${STODA_APP_DIR:?}/CLAUDE.md", target: /app/CLAUDE.md, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: "${STODA_APP_DIR:?}/.mcp.json", target: /app/.mcp.json, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: "${STODA_APP_DIR:?}/CLAUDE.local.md", target: /app/CLAUDE.local.md, read_only: true, bind: { create_host_path: false } }
+
+volumes:
+  node_modules: {}
+  next: {}

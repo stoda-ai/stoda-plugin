@@ -1,0 +1,7 @@
+# Added to every Compose call by app-compose.sh. Code running in dev can't change .git or .claude, whose settings
+# and hooks run on the Mac. Paths are relative to the app's folder.
+services:
+  dev:
+    volumes:
+      - ./.git:/app/.git:ro
+      - ./.claude:/app/.claude:ro
