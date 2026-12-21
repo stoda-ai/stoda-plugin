@@ -1,6 +1,6 @@
 {
   "name": "stoda",
-  "version": "0.37.2",
+  "version": "0.37.3",
   "description": "Setup and app skills for any Stoda app (a GitHub repository with a package.json that Stoda can build): one local run path in Stoda's own container on OrbStack or Docker Desktop, ship as the one way to GitHub, and status against Stoda's deploys.",
   "author": {
     "name": "Stoda"

@@ -30,7 +30,10 @@ fails and give the failure report below.
    minutes. Your data is kept." Run `${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh restart` with a 600000 ms Bash timeout;
    it ends with `started in <a>s`. A first line starting `refused` or `no-app`: reply with only the lines after it,
    word for word, and stop. A first line starting `error`: the same, after the check in step 5. If the Bash tool times
-   out: `Next: /stoda:start`.
+   out: `Next: /stoda:start`. Lines `port-moved <old> <new>`: another app or program took port `<old>`, so your app
+   uses `<new>`; tell the user so in one sentence and don't stop. A line `note port-not-recorded <port>`: your app
+   runs on `<port>` but saving that port failed. Tell the user: "Your app is on port <port>, but I couldn't save
+   that, so the next start may pick another port." Don't stop for it, and in step 4 `p` is `<port>`.
 3. **Wait until it answers.** Run `${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh wait 600` with a 660000 ms Bash timeout.
    - `healthy <b>s …`: go on; the restart took `a + b` seconds.
    - A `generate-failed`, `postbuild-failed` or `boot-failed` block after the first line, whatever that line is: that
@@ -38,7 +41,7 @@ fails and give the failure report below.
      success or failure. A `report-warning` line: put its sentence (the words after `report-warning`) in the report.
    - Anything else (`exited`, `unhealthy`, `timeout`): run `${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh logs 30` and
      fail, with its lines in the report. `Next: /stoda:logs`.
-4. **Port.** Run `${CLAUDE_PLUGIN_ROOT}/scripts/app-state.sh port app` and call the number `p`.
+4. **Port.** Run `${CLAUDE_PLUGIN_ROOT}/scripts/app-state.sh port app` and call the number `p`, unless step 2 gave a `note port-not-recorded` line.
 5. **Check.** Run `${CLAUDE_PLUGIN_ROOT}/scripts/app-check.sh`.
    - `ok`: give the success report.
    - `confirm` or `incomplete`: show the lines after it, word for word, then ask with AskUserQuestion: "Did you

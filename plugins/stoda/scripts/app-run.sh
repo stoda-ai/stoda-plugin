@@ -10,6 +10,11 @@
 #   up              start_preflight, then stops the project if dev is running and starts net, init, dev and, for a
 #                   database app, db; ends with "started in <n>s"
 #   restart         the same, always stopping first and recreating every container
+#                   up, restart and reset-db publish STODA_APP_PORT; when Docker refuses it because another app or
+#                   program holds it, they move to the next free port, record it in .stoda/state.json, print
+#                   `port-moved <old> <new>` and try again, 5 attempts in all (compose_up). When only recording the
+#                   new port fails, the start goes on and ends with `note port-not-recorded <port>` (the port it
+#                   publishes) before `started in`
 # start_preflight, the first thing up, restart, reset-db and preflight do, before anything is stopped, removed or
 #                   written: refuses a .git, .claude or .stoda that is a link (.stoda whatever STODA_HARDEN says: the
 #                   plugin writes its state there) and an app with no dev script; makes .env from .env.example when
@@ -54,7 +59,8 @@
 #   exit 7  refused <reason>: .git, .claude or .stoda is a link, or .claude/.stoda is not a folder; or no dev script
 #   exit 3  not-running or not-ready (exec, npm, prisma)
 #   exit 4  reset-db: the app didn't meet the health rule after the reset
-#   exit 5  error docker-unavailable, or error compose-up (the runtime answers, but Compose couldn't start the app)
+#   exit 5  error docker-unavailable, error compose-up (the runtime answers, but Compose couldn't start the app), or
+#           error port-busy (Docker refused 5 ports in a row)
 #   exit 10 reset-db: no-database
 # Environment: STODA_APP_PORT (default: recorded in .stoda/state.json, else 3001), STODA_HARDEN (1), STODA_BOOT_STRICT
 # (0; 1: a failed stoda:boot stops the start, as it stops a deploy), STODA_VIEWER_EMAIL (default: git's user.email,
@@ -63,6 +69,8 @@ set -euo pipefail
 export LC_ALL=C
 # shellcheck source=app-root.sh source-path=SCRIPTDIR
 source "${BASH_SOURCE[0]%/*}/app-root.sh"
+# shellcheck source=port-lib.sh source-path=SCRIPTDIR
+source "${BASH_SOURCE[0]%/*}/port-lib.sh"
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 compose_dir=$(cd "$scripts/../compose" && pwd -P)
 
@@ -192,6 +200,65 @@ compose_up_failed() {
   fi
   if [[ "$category" == docker-unavailable ]]; then echo "Next: /stoda:start"; else echo "Next: /stoda:logs"; fi
   exit 5
+}
+
+# Did the `compose up` whose output is in file $1 fail because Docker couldn't publish STODA_APP_PORT, something else
+# already holding it? Only Docker's bind wording around this port's endpoint counts, so no other failure (a
+# `dial tcp ... connect: address already in use`, say) is taken for a busy port:
+#   Bind for 127.0.0.1:<p> failed: port is already allocated            another container (Docker Desktop, Linux)
+#   ports are not available: exposing port TCP 127.0.0.1:<p> -> ... bind: address already in use
+#                                                                         another program (Docker Desktop)
+#   listen tcp4 127.0.0.1:<p>: bind: address already in use              another program (Docker Engine's proxy)
+#   failed to bind host port for 127.0.0.1:<p>:...: address already in use
+#                                                                         another program (Docker Engine 28 and later)
+port_refused() {
+  local e="127\.0\.0\.1:$STODA_APP_PORT"
+  grep -qE "Bind for $e failed: port is already allocated|ports are not available: exposing port TCP $e -> .*bind: address already in use|listen tcp4? $e: bind: address already in use|failed to bind host port (for )?$e:.*address already in use" "$1" 2>/dev/null
+}
+
+# The retry's log, made before anything is stopped or wiped (a start that can't make it changes nothing) and removed
+# when this script ends.
+up_log=
+prepare_up_log() {
+  up_log=$(mktemp "${TMPDIR:-/tmp}/stoda-up.XXXXXX") || compose_up_failed
+  trap 'rm -f "$up_log"' EXIT
+}
+
+# `compose up -d <flags>` on STODA_APP_PORT (ADR-035 Story 20: two starts at once must not publish the same port, and
+# Docker's bind is what decides). When Docker refuses the port (port_refused), it removes what the attempt created
+# (compose down; volumes kept), moves to the next free port (port-lib.sh next_free_port), records it in
+# .stoda/state.json, prints `port-moved <old> <new>` and tries again: 5 attempts in all, then error port-busy. Any other
+# failure is compose_up_failed's, as before. Compose's own output goes to stderr, as it did.
+compose_up() {
+  local attempt=1 rc log=$up_log next unrecorded=''
+  [[ -n "$log" ]] || prepare_up_log
+  log=$up_log
+  while :; do
+    rc=0
+    compose up -d "$@" > "$log" 2>&1 < /dev/null || rc=$?
+    cat "$log" >&2
+    if (( rc == 0 )); then
+      # The app runs on the port Docker took; only recording it failed, so say which port that is.
+      if [[ -n "$unrecorded" ]]; then echo "note port-not-recorded $STODA_APP_PORT"; fi
+      return 0
+    fi
+    if ! port_refused "$log"; then compose_up_failed; fi
+    compose down --remove-orphans >/dev/null 2>&1 < /dev/null || true
+    next=$(next_free_port "$STODA_APP_PORT" "$STODA_PROJECT")
+    if (( attempt >= 5 )) || [[ -z "$next" ]]; then
+      echo "error port-busy"
+      [[ -z "$wiped" ]] || wipe_told=1
+      if [[ -n "$wiped" ]]; then echo "Your app's database is wiped, but Docker refused every port I tried for your app ($attempt), because other apps or programs on this computer hold them."
+      else echo "Docker refused every port I tried for your app ($attempt), because other apps or programs on this computer hold them."; fi
+      echo "Next: stop an app you don't need (/stoda:stop in its folder), then run /stoda:start"
+      exit 5
+    fi
+    unrecorded=''
+    "$scripts/app-state.sh" set app_port "$next" >/dev/null 2>&1 || unrecorded=1
+    echo "port-moved $STODA_APP_PORT $next"
+    STODA_APP_PORT=$next
+    attempt=$((attempt + 1))
+  done
 }
 
 # Prints stdin with secrets masked: save-lib.sh's mask_env, with the app's own .env files.
@@ -343,6 +410,7 @@ report_steps() {
 start_project() {
   local live wait=()
   start_preflight
+  prepare_up_log
   if [[ "$1" == restart ]]; then
     compose stop >/dev/null 2>&1 < /dev/null || docker_unavailable
   else
@@ -353,7 +421,7 @@ start_project() {
   wait=(--remove-orphans)
   [[ -z "$has_db" ]] || wait+=(--wait --wait-timeout "${STODA_READY_LIMIT:-600}")
   [[ "$1" != restart ]] || wait+=(--force-recreate)
-  compose up -d "${wait[@]}" < /dev/null || compose_up_failed
+  compose_up "${wait[@]}"
   echo "started in ${SECONDS}s"
 }
 
@@ -445,18 +513,20 @@ case "$verb" in
       exit 10
     fi
     start_preflight
+    prepare_up_log
     SECONDS=0
     compose stop >/dev/null 2>&1 < /dev/null || docker_unavailable
     compose rm -f -s db >/dev/null 2>&1 < /dev/null || docker_unavailable
     docker volume rm -f "${STODA_PROJECT}_pgdata" >/dev/null 2>&1 || docker_unavailable
     wiped=1
-    # Any exit after this point without its own wipe-aware outcome still says the database is gone.
-    trap 'rc=$?; if (( rc != 0 )) && [[ -z "$wipe_told" ]]; then
+    # Any exit after this point without its own wipe-aware outcome still says the database is gone. This trap
+    # replaces prepare_up_log's, so it removes the retry's log too.
+    trap 'rc=$?; rm -f "$up_log"; if (( rc != 0 )) && [[ -z "$wipe_told" ]]; then
       echo "error reset-incomplete"
       echo "Your app'"'"'s database is wiped, but something failed after that, so I can'"'"'t say whether your app is back."
       echo "Next: /stoda:status"
     fi' EXIT
-    compose up -d --remove-orphans --wait --wait-timeout "${STODA_READY_LIMIT:-600}" < /dev/null || compose_up_failed
+    compose_up --remove-orphans --wait --wait-timeout "${STODA_READY_LIMIT:-600}"
     rc=0
     verdict=$(wait_health "${STODA_RESET_WAIT:-300}") || rc=$?
     if (( rc != 0 )); then

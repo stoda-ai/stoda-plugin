@@ -17,10 +17,12 @@ cap=20
 # The database is never published on this computer, so only the app has a port.
 [[ "${1:-} $#" == "app 1" ]] || { echo "error usage: pick-port.sh app"; exit 1; }
 start=$("$scripts/app-state.sh" port "$1")
-if (( start < 1024 || start + cap - 1 > 65535 )); then
-  echo "error recorded port $start is outside 1024 to $((65535 - cap + 1))"
+if (( start < 1024 || start > 65535 )); then
+  echo "error recorded port $start is outside 1024 to 65535"
   exit 1
 fi
+# The scan stops at 65535.
+last=$(( start + cap - 1 > 65535 ? 65535 : start + cap - 1 ))
 
 published=$(published_port)
 if [[ -n "$published" ]]; then
@@ -29,12 +31,12 @@ if [[ -n "$published" ]]; then
 fi
 
 busy=()
-for (( port = start; port < start + cap; port++ )); do
+for (( port = start; port <= last; port++ )); do
   if ! listening "$port"; then
     echo "free $port${busy[*]:+ busy ${busy[*]}}"
     exit 0
   fi
   busy+=("$port")
 done
-echo "error no free port from $start to $((start + cap - 1))"
+echo "error no free port from $start to $last"
 exit 1
