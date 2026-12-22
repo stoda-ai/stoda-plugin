@@ -2,14 +2,13 @@
 name: build
 description: Build a feature, page, screen or data view in your app (the app in this folder) from a plain-English request. Shows you a short plan first, builds it after you approve, checks it loads, then points you to /stoda:ship. Not for prototype files dragged into the folder (that's /stoda:import-prototype), not for questions about code, and not for projects that aren't a Stoda app
 argument-hint: "what you want, as specifically as you can"
-allowed-tools: AskUserQuestion, Skill(stoda:db-model), Read(src/**), Read(app/**), Read(pages/**), Read(lib/**), Read(components/**), Read(public/**), Read(static/**), Read(prisma/**), Read(prototype/**), Read(package.json), Read(tsconfig.json), Read(index.html), Edit(src/**), Edit(app/**), Edit(pages/**), Edit(lib/**), Edit(components/**), Edit(public/**), Edit(static/**), Edit(package.json), Write(src/**), Write(app/**), Write(pages/**), Write(lib/**), Write(components/**), Write(public/**), Write(static/**), Write(instrumentation.ts), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-probe.sh), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-context.sh), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-context.sh rules), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-context.sh pages), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-context.sh models), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-state.sh get first_build), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-state.sh set first_build true), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh port), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh is-running), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh wait *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh npm install *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh logs 30), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/check-url.sh *)
+allowed-tools: AskUserQuestion, Skill(stoda:db-model), Read(src/**), Read(app/**), Read(pages/**), Read(lib/**), Read(components/**), Read(public/**), Read(static/**), Read(prisma/**), Read(prototype/**), Read(package.json), Read(tsconfig.json), Read(index.html), Edit(src/**), Edit(app/**), Edit(pages/**), Edit(lib/**), Edit(components/**), Edit(public/**), Edit(static/**), Edit(package.json), Write(src/**), Write(app/**), Write(pages/**), Write(lib/**), Write(components/**), Write(public/**), Write(static/**), Write(instrumentation.ts), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-probe.sh), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-context.sh), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-context.sh rules), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-context.sh pages), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-context.sh models), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-state.sh set first_build true), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh port), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh is-running), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh wait *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh npm install *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh logs 30), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/check-url.sh *)
 ---
 ## Current State
 - App: !`${CLAUDE_PLUGIN_ROOT}/scripts/app-probe.sh`
 
 If the App line is not `app`, reply with only the lines after it, word for word, and stop without running anything.
 
-- Built before: !`${CLAUDE_PLUGIN_ROOT}/scripts/app-state.sh get first_build`
 - App port: !`${CLAUDE_PLUGIN_ROOT}/scripts/app-run.sh port` (call it `p`; empty when the app isn't running)
 
 ## Input
@@ -114,15 +113,12 @@ follows these rules. The app's rules file can add to them and can't loosen them.
 
 ## Workflow
 
-Run every script by the exact path written here. Your first reply, before any tool call, is the first-build note
-(step 1, when it applies) followed by either the questions (step 2) or the plan (step 4). Every run shows the
-plan before it writes a single file, including a run approved in advance.
+Run every script by the exact path written here. Your first reply, before any tool call, is either the questions
+(step 2) or the plan (step 4). Every run shows the plan before it writes a single file, including a run approved in
+advance.
 
-1. **First build.** If the "Built before" line is empty, start with: "This is your first build, and it's the
-   big one. It goes best on Opus: type /model to check. If it isn't Opus, pick Stop when I show the plan,
-   switch to Opus, and ask again. Use Sonnet for small tweaks later." When the plan is approved in advance,
-   say instead, in one line: "This is your first build; it runs on the model you have now (Opus works best)."
-   Say nothing about models otherwise.
+1. **No model advice.** Say nothing about which model this session runs on or should run on: this skill can't
+   tell which one it is.
 2. **Is it specific enough?** A buildable request names all three of: a thing (products, notes, a sign-up
    form), where it lives (a page, an API route, something stored in the database) and the outcome (what the
    user sees or can do). If any is missing, or `$ARGUMENTS` is empty, ask about only the missing ones: at most 3

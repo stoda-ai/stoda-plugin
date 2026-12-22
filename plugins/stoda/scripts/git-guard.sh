@@ -26,12 +26,16 @@ gg_quiet_init() {
 }
 
 # Each Git configuration file in the app's folder outside .git, relative to the root: an include the container could
-# rewrite, to name a filter, an ssh command or a sign-in helper after the checks here have read the names.
-gg_config_in_app() {
-  local top origin dir
-  top=$(cd "$stoda_app_root" && pwd -P)
-  command git -C "$stoda_app_root" config --list --show-origin --name-only 2>/dev/null | cut -f1 | sed -n 's/^file://p' \
-    | sort -u | while IFS= read -r origin; do
+# rewrite, to name a filter, an ssh command or a sign-in helper after the checks here have read the names. Also every
+# include or includeIf destination that resolves into the app's folder outside .git, whether or not it exists or has
+# anything in it yet: an empty one adds no setting now, but the container could fill it before the next git command
+# reads it (STO-2344). When Git's settings can't be listed, it prints `.git/config`, so the caller refuses (fails closed).
+gg_config_in_app() { gg_config_in_app_all | LC_ALL=C sort -u; }
+gg_config_in_app_all() {
+  local top origin dir listed includes rc line value target real rest
+  top=$(cd "$stoda_app_root" && pwd -P) || { echo .git/config; return 0; }
+  listed=$(command git -C "$stoda_app_root" config --list --show-origin --name-only 2>/dev/null) || { echo .git/config; return 0; }
+  cut -f1 <<< "$listed" | sed -n 's/^file://p' | sort -u | while IFS= read -r origin; do
       [[ "$origin" == /* ]] || origin=$stoda_app_root/$origin
       dir=$(cd "$(dirname "$origin")" 2>/dev/null && pwd -P) || continue
       case "$dir/" in
@@ -39,6 +43,38 @@ gg_config_in_app() {
         "$top/"*) origin=$dir/${origin##*/}; printf '%s\n' "${origin#"$top"/}" ;;
       esac
     done
+  rc=0
+  includes=$(command git -C "$stoda_app_root" config --show-origin --get-regexp '^include(if\..+)?\.path$' 2>/dev/null) || rc=$?
+  if (( rc > 1 )); then echo .git/config; return 0; fi
+  while IFS= read -r line; do
+    [[ "$line" == file:* ]] || continue
+    origin=${line%%$'\t'*}
+    origin=${origin#file:}
+    value=${line#*$'\t'}
+    [[ "$value" == *" "* ]] || continue
+    value=${value#* }
+    [[ "$origin" == /* ]] || origin=$stoda_app_root/$origin
+    case "$value" in
+      \~/*) target=$HOME/${value#\~/} ;;
+      \~*) echo .git/config; continue ;;
+      /*) target=$value ;;
+      *) target=$(dirname "$origin")/$value ;;
+    esac
+    # The nearest folder on the way that exists, resolved; the parts below it are kept as written.
+    dir=$target rest=
+    while [[ ! -d "$dir" ]]; do
+      rest=/${dir##*/}$rest
+      dir=$(dirname "$dir")
+    done
+    real=$(cd "$dir" 2>/dev/null && pwd -P) || { echo .git/config; continue; }
+    # A `..` below a folder that doesn't exist yet can't be resolved here: refused.
+    case "$rest/" in */../*) echo .git/config; continue ;; esac
+    real=$real$rest
+    case "$real/" in
+      "$top/.git/"*) ;;
+      "$top/"*) printf '%s\n' "${real#"$top"/}" ;;
+    esac
+  done <<< "$includes"
 }
 
 # Readies the guard for a read of the working tree (git status) in a script that is not save's: 0 when gg_git may run,

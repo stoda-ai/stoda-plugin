@@ -74,7 +74,8 @@ failing check:
 | `succeeded_not_live` | `✗ built, but a different version (or none) is live` | yes | `ask <Admin> which version should be live` |
 | `succeeded` | `✗ built, but Stoda can't tell which version is live` | yes | `ask <Admin> to check which version is live` |
 | *not known to Stoda* | `– Stoda doesn't list <repo> yet; <each workflow file name> deploys it` when `deploy-target.sh` printed `workflow` lines, else `– Stoda doesn't list <repo> yet, and nothing else deploys it yet` | no | `ask <Admin> to connect <repo> to Stoda` when nothing else fails |
-| *can't check* | `✗ can't check: sign in through /mcp` | yes | `type /mcp, choose stoda and sign in, then /stoda:status` |
+| *signed out* | `✗ can't check: sign in through /mcp` | yes | `type /mcp, choose stoda and sign in, then /stoda:status` |
+| *can't check* | `✗ can't check: Stoda could not be reached just now` (never a sign-in) | yes | `/stoda:status, in a few minutes` |
 
 Check 4 failed: the row is `– no GitHub repo to check`, which picks no `Next:` of its own. When no check fails but the
 row is still running, not started or had no answer: `Next: /stoda:status, in a few minutes`.
@@ -106,7 +107,10 @@ switch. When neither set is in this session, the answer is *can't check*.
      `poll_after_seconds`.
    - Anything else (an error, an expired sign-in, a missing field): *can't check*.
 
-Any other failed call is *can't check* too. Nothing else is tried in a tool's place: never `gh`, never `git`, never
+Any other failed call is *can't check* too. A *can't check* from an authentication or permission error, known only by
+its structure (an error whose `code` is `unauthorized` or `forbidden`, an HTTP status of 401 or 403, or Claude Code
+saying the server needs authentication), or from neither set being in this session, is *signed out*: only a *signed
+out* answer names signing in. Words in an error's message never make it *signed out*. Nothing else is tried in a tool's place: never `gh`, never `git`, never
 another server.
 
 ### Showing text from Stoda

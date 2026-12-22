@@ -10,12 +10,33 @@
 #                        the default branch: what deploys the app when Stoda does not list the repository
 #   until <seconds>      when a wait that starts now stops, for wait-seconds.sh: 15 minutes from now, a placeholder
 #                        until dev deploys are measured
-# or one `error <reason>` line: not-app (app-probe.sh doesn't answer `app`), git, not-github (origin isn't a github.com repo), github (no answer in 20 seconds, signed out, or
+# or one `error <reason>` line: not-app (app-probe.sh doesn't answer `app`), git (also: the repository is nested
+# inside another, or another is nested between it and this folder, or Git's settings include a file in the app's
+# folder), not-github (origin isn't a github.com repo), github (no answer in 20 seconds, signed out, or
 # a repo with nothing on its default branch).
 # Usage: deploy-target.sh
 set -euo pipefail
+# Before anything runs: no Git setting or repository may come from the environment this script inherited (a GIT_DIR
+# naming another repository, a GIT_CONFIG_* pair naming an ssh command). GIT_SSH_COMMAND is the caller's to set and is
+# honoured below, as before.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_NAMESPACE GIT_CEILING_DIRECTORIES GIT_CONFIG GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_COUNT \
+  GIT_CONFIG_PARAMETERS GIT_SSH GIT_ASKPASS GIT_EXEC_PATH GIT_EXTERNAL_DIFF GIT_PAGER GIT_EDITOR
+for stoda_var in $(compgen -v GIT_CONFIG_KEY_) $(compgen -v GIT_CONFIG_VALUE_); do unset "$stoda_var"; done
+unset stoda_var
 # shellcheck source=app-root.sh source-path=SCRIPTDIR
 source "${BASH_SOURCE[0]%/*}/app-root.sh"
+
+fail() {
+  echo "error $1"
+  exit 0
+}
+
+# Before anything else reads a repository's settings: the app's repository must stand alone, with no `.git` above it
+# and none between it and the folder the shell is in (a nested one could name an ssh command). Sourcing app-root.sh
+# ran only `git rev-parse --show-toplevel`, which starts no program a setting names.
+# Outside any repository there is nothing to check here: app-probe.sh says so below.
+[[ -z "$stoda_app_root" ]] || stoda_repo_alone || fail git
 
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export LC_ALL=C GIT_TERMINAL_PROMPT=0
@@ -23,11 +44,6 @@ export LC_ALL=C GIT_TERMINAL_PROMPT=0
 exec 2>/dev/null
 
 wait_limit=900
-
-fail() {
-  echo "error $1"
-  exit 0
-}
 
 [[ "$("$scripts/app-probe.sh" | head -n 1)" == app ]] || fail not-app
 # shellcheck source=save-lib.sh source-path=SCRIPTDIR

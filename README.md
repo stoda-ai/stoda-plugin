@@ -1,7 +1,8 @@
 # Stoda for Claude Code
 
-The Stoda plugin adds `/stoda:` commands to Claude Code. They set up your computer, then build, run and save the app
-you make with Stoda. This page is the whole install guide, for a Mac and for Windows.
+The Stoda plugin adds `/stoda:` commands to Claude Code. They set up your computer, then build and run the app you
+make with Stoda, and ship it to GitHub (`/stoda:ship`), where Stoda deploys it. This page is the whole install guide,
+for a Mac and for Windows.
 
 There are two ways in:
 

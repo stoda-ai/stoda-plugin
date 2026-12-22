@@ -20,6 +20,7 @@ stoda_git_toplevel() {
   printf '%s' "${out%$'\n'}"
 }
 
+stoda_start_dir=$PWD
 stoda_app_root=
 if stoda_git_ok; then
   stoda_app_root=$(stoda_git_toplevel; printf x) || stoda_app_root=x
@@ -50,4 +51,28 @@ require_app_repo() {
   esac
   printf '%s\n' "$verdict"
   exit 6
+}
+
+# Whether the app's repository stands alone (STO-2344). Found without git, by plain file tests: walking up from the
+# folder the script started in, the first folder holding a `.git` entry (a folder or a file) must be stoda_app_root,
+# and no folder above it, up to /, may hold one. The container can write anywhere in the app's folder but its top
+# `.git`, so a repository nested inside the app (its own `.git`, origin and settings such as core.sshCommand) or a
+# core.worktree that makes git name another top folder are both refused, before any git command reads that
+# repository's settings to reach GitHub. An app that itself lives inside another repository is refused too.
+# Returns 0 when it stands alone, 1 otherwise. Used by deploy-target.sh; other scripts don't call it yet.
+stoda_repo_alone() {
+  local dir top="" root parent
+  [[ -n "$stoda_app_root" ]] || return 1
+  root=$(cd "$stoda_app_root" 2>/dev/null && pwd -P) || return 1
+  dir=$(cd "$stoda_start_dir" 2>/dev/null && pwd -P) || return 1
+  while :; do
+    if [[ -e "$dir/.git" || -L "$dir/.git" ]]; then
+      [[ -z "$top" ]] || return 1
+      top=$dir
+    fi
+    [[ "$dir" != / ]] || break
+    parent=${dir%/*}
+    dir=${parent:-/}
+  done
+  [[ -n "$top" && "$top" == "$root" ]]
 }

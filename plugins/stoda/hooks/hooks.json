@@ -1,5 +1,5 @@
 {
-  "description": "Keeps Claude out of the app's .env files, keeps the app's code and its own Docker files from running on this computer outside Stoda's container, tells a session in a Stoda app how to run it, and lets /stoda:ship's background deploy watch make its two calls without a prompt",
+  "description": "Keeps Claude out of the app's .env files, keeps the app's code and its own Docker files from running on this computer outside Stoda's container, tells a session in a Stoda app how to run it, and lets /stoda:ship's background deploy watch make its two calls, and the check after it, without a prompt",
   "hooks": {
     "PreToolUse": [
       {
